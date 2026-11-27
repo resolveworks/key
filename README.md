@@ -51,11 +51,12 @@ XDG base directory spec:
 
 Every conversation's system prompt says where to look when the user asks what was discussed,
 decided, or tried before, and names the bundled guide's absolute path. The model reads
-`recall/RECALL.md` only when the question needs it, and runs `recall/show.mjs` from there to list
-conversations, render a transcript, or search every entry.
+`recall/RECALL.md` only when the question needs it, then queries the session store directly: the
+guide names the SQLite tables, columns, record shapes, and fork-chain semantics, with copyable
+`sqlite3` and `jq` queries.
 
 Key mounts the bundled `recall/` directory read-only at the absolute path in the prompt. It also
-mounts its data directory read-only, as `KEY_DATA_DIR`, so that script reads the session store
+mounts its data directory read-only, as `KEY_DATA_DIR`, so those queries read the session store
 while the host writes it: SQLite's WAL serves a reader beside the writer. That mount is for reading
 — replies and edits still go through the host.
 

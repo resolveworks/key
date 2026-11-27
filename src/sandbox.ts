@@ -95,7 +95,7 @@ export function sandboxCommand(cwd: string, daemon: string, config: SandboxManif
     // The host home is private; only the declared mounts below enter it.
     "--tmpfs",
     home,
-    // The guide and script stay at the absolute paths the system prompt names.
+    // The guide stays at the absolute path the system prompt names.
     "--ro-bind",
     RECALL_DIR,
     RECALL_DIR,

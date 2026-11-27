@@ -174,7 +174,7 @@ describe("sandboxCommand", () => {
     );
   });
 
-  test("mounts the bundled recall guide and script read-only at their prompt paths", () => {
+  test("mounts the bundled recall guide read-only at its prompt path", () => {
     const command = sandboxCommand(temp("key-sandbox-recall-"), daemon, { mount: [], env: {} });
 
     expect(indexOf(command, "--ro-bind", RECALL_DIR, RECALL_DIR)).toBeGreaterThan(
