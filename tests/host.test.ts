@@ -275,7 +275,7 @@ describe("host", () => {
       readonly models: readonly { readonly provider: string; readonly id: string }[];
     };
     expect(models.map(({ provider, id }) => `${provider}/${id}`)).toContain(
-      "groq/llama-3.1-8b-instant",
+      "groq/openai/gpt-oss-20b",
     );
   });
 
