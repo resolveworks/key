@@ -620,8 +620,11 @@ function forest<T extends ContextConversation>(
 }
 
 /** A working directory's branch, when it is a repository: the footer shows it beside the path.
- * Git answers — symbols, worktrees, reftables, and the environment are its business, not ours. */
+ * Ask with -C from here, so a retired worker's missing checkout is git's no-answer, not a spawn
+ * failure. */
 async function branchOf(cwd: string | undefined): Promise<string | undefined> {
   if (cwd === undefined) return undefined;
-  return (await answer(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd))?.trim() || undefined;
+  return (
+    await answer(["-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"], process.cwd())
+  )?.trim() || undefined;
 }

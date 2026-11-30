@@ -71,19 +71,23 @@ const commonDirProbe = "rev-parse --path-format=absolute --git-common-dir";
 /** The fake git port: records every call and answers the small surface Key consumes. */
 export const fakeGit: Git = async (args, cwd) => {
   calls = [...calls, args];
-  const checkout = checkouts.get(cwd);
-  if (args[0] === "diff") return diff;
-  if (args[0] === "for-each-ref") return refs;
+  const verb = args[0] === "-C" ? args[2] : args[0];
+  const checkout = checkouts.get(args[0] === "-C" ? args[1] : cwd);
+  if (verb === "diff") return diff;
+  if (verb === "for-each-ref") return refs;
   if (args.join(" ") === commonDirProbe) {
     if (checkout === undefined) throw gitExit(128);
     return `${checkout.commonDir}\n`;
   }
-  if (args[0] === "symbolic-ref") {
-    if (checkout === undefined) return "";
+  if (verb === "symbolic-ref") {
+    if (checkout === undefined) {
+      if (args[0] === "-C") throw gitExit(128);
+      return "";
+    }
     if (checkout.head === undefined) throw gitExit(1);
     return checkout.head;
   }
-  if (args[0] === "worktree") return "";
+  if (verb === "worktree") return "";
   throw new Error(`fake git: no answer for ${JSON.stringify(args)}`);
 };
 
