@@ -18,6 +18,7 @@ import {
   type ConversationView,
   type Cursor,
   createRegistry,
+  defineDoc,
   type EntryId,
   type EntryQuery,
   type EntryRecord,
@@ -52,7 +53,6 @@ import { git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
 import { type ModelDefaults, ModelDefaultsDoc, type ModelInfo } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
-import { SeenDoc } from "./seen.ts";
 import {
   CONVERSATION_INSTRUCTIONS,
   CONVERSATION_TASK,
@@ -65,6 +65,18 @@ import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } fr
 
 const context = BACKGROUND_CONTEXT;
 const SCAN_PAGE_SIZE = 256;
+
+/** The conversations whose current stop has been looked at: its transcript was opened, or already
+ * open when the stop landed. A mark belongs to the stop it silenced: the cascade moving on retires
+ * it, so the next stop flags. */
+const SeenDoc = defineDoc<{ seen: number[] }>({
+  kind: "key.seen",
+  version: 1,
+  scope: "session",
+  initial: () => ({ seen: [] }),
+  // Changed rarely and tiny: store each change as a base, never a long delta chain.
+  checkpointWhen: () => true,
+});
 
 /** What the host runs on, resolved before the host is constructed. */
 export type HostOptions = {
@@ -122,8 +134,7 @@ export class Host {
   #summaries: readonly Summary[] = [];
   #graph: TaskGraph = { tasks: {} };
   #server!: ServerType;
-  #port!: number;
-  #app?: Hono;
+  readonly #app = api(this);
   #listeners = new Set<(summaries: readonly Summary[]) => void>();
   /** Conversations a client currently has open, by id: a stop that lands under a watch is seen. */
   #watchers = new Map<number, number>();
@@ -132,15 +143,6 @@ export class Host {
 
   constructor(options: HostOptions) {
     this.#options = options;
-  }
-
-  /** The port the server bound: the configured one, or the one the kernel chose for port 0. */
-  get port(): number {
-    return this.#port;
-  }
-
-  get url(): string {
-    return `http://${this.#options.hostname}:${this.#port}`;
   }
 
   /** The transcript list as it stands right now. */
@@ -160,9 +162,9 @@ export class Host {
   async watch(id: number) {
     const conversation = await this.#harness.conversation(id as ConversationId, context);
     if (conversation === undefined) return undefined;
-    await this.#see(id);
-    const watch = await conversation.watch(context);
     this.#watchers.set(id, (this.#watchers.get(id) ?? 0) + 1);
+    const watch = await conversation.watch(context);
+    await this.#publish();
     void watch.closed.then(() => {
       const remaining = this.#watchers.get(id);
       if (remaining === undefined)
@@ -179,15 +181,13 @@ export class Host {
     query: Omit<EntryQuery, "conversationId">,
     limit: number,
   ): Promise<Page<EntryRecord, Cursor>> {
-    const conversation = await this.#harness.conversation(id as ConversationId, context);
-    if (conversation === undefined) throw new Error(`no conversation #${id}`);
+    const conversation = await this.#conversation(id as ConversationId);
     return conversation.entries(query, limit, undefined, context);
   }
 
   /** The next request's context size, from its active messages rather than the rendered window. */
   async contextTokens(id: number): Promise<number> {
-    const conversation = await this.#harness.conversation(id as ConversationId, context);
-    if (conversation === undefined) throw new Error(`no conversation #${id}`);
+    const conversation = await this.#conversation(id as ConversationId);
     return activeContextTokens(await conversation.context(context));
   }
 
@@ -235,31 +235,24 @@ export class Host {
       [...models.getProviders()]
         .sort((left, right) => left.name.localeCompare(right.name))
         .map(async (provider) => {
-          const status = await models.checkAuth(provider.id);
+          const { apiKey, oauth } = provider.auth;
           return {
             id: provider.id,
             name: provider.name,
-            ...(provider.auth.apiKey === undefined
-              ? {}
-              : {
-                  apiKey: {
-                    name: provider.auth.apiKey.name,
-                    login: provider.auth.apiKey.login !== undefined,
-                  },
-                }),
-            ...(provider.auth.oauth === undefined
-              ? {}
-              : {
-                  oauth: {
-                    name: provider.auth.oauth.name,
-                    ...(provider.auth.oauth.loginLabel === undefined
-                      ? {}
-                      : { label: provider.auth.oauth.loginLabel }),
+            apiKey:
+              apiKey === undefined
+                ? undefined
+                : { name: apiKey.name, login: apiKey.login !== undefined },
+            oauth:
+              oauth === undefined
+                ? undefined
+                : {
+                    name: oauth.name,
+                    label: oauth.loginLabel,
                     login: true,
-                    subscription: provider.auth.oauth.isSubscription === true,
+                    subscription: oauth.isSubscription === true,
                   },
-                }),
-            ...(status === undefined ? {} : { status }),
+            status: await models.checkAuth(provider.id),
           };
         }),
     );
@@ -285,8 +278,7 @@ export class Host {
 
   /** Point one default at a catalog model; a request fails later if its provider has no key. */
   async setModelDefault(target: Target, ref: ModelRef): Promise<void> {
-    if (this.#options.models.getModel(ref.provider, ref.modelId) === undefined)
-      throw new Error(`unknown model: ${ref.provider}/${ref.modelId}`);
+    this.#model(ref);
     await this.#harness.commit(async (tx) => {
       (await tx.doc(ModelDefaultsDoc))[target] = { ...ref };
     }, context);
@@ -307,7 +299,6 @@ export class Host {
 
   /** The host's HTTP surface, in-process: `app.request()` answers without a port. */
   get app(): Hono {
-    this.#app ??= api(this);
     return this.#app;
   }
 
@@ -351,6 +342,13 @@ export class Host {
       await this.#publish();
     });
     await this.#publish();
+  }
+
+  /** One conversation, or the loud failure of an id that names none. */
+  async #conversation(id: ConversationId) {
+    const conversation = await this.#harness.conversation(id, context);
+    if (conversation === undefined) throw new Error(`no conversation #${id}`);
+    return conversation;
   }
 
   /** One catalog model, or the loud failure of a default that names none. */
@@ -410,8 +408,7 @@ export class Host {
    * carrying the agent as it stands now. The source keeps running as it was. */
   async fork(conversationId: number, at?: EntryId): Promise<number> {
     const id = conversationId as ConversationId;
-    const conversation = await this.#harness.conversation(id, context);
-    if (conversation === undefined) throw new Error(`no conversation #${conversationId}`);
+    const conversation = await this.#conversation(id);
     const ownership = { kind: "ownerless" } as const;
     const fork =
       at === undefined
@@ -436,29 +433,14 @@ export class Host {
 
   /** Message a conversation directly, steering its current run when it is busy. */
   async continue(conversationId: number, prompt: string): Promise<void> {
-    const id = conversationId as ConversationId;
-    const conversation = await this.#harness.conversation(id, context);
-    if (conversation === undefined) throw new Error(`no conversation #${conversationId}`);
+    const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.submit({ type: "input", content: prompt, whenBusy: "steer" }, context);
   }
 
   /** Interrupt current work; background cascade tasks have their own conversations. */
   async interrupt(conversationId: number): Promise<void> {
-    const id = conversationId as ConversationId;
-    const conversation = await this.#harness.conversation(id, context);
-    if (conversation === undefined) throw new Error(`no conversation #${conversationId}`);
+    const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.abort(context);
-  }
-
-  /** Mark a conversation's stop seen, then publish: every list drops its mark at once. */
-  async #see(id: number): Promise<void> {
-    const added = await this.#harness.commit(async (tx) => {
-      const doc = await tx.doc(SeenDoc);
-      if (doc.seen.includes(id)) return false;
-      doc.seen.push(id);
-      return true;
-    }, context);
-    if (added) await this.#publish();
   }
 
   /** Recompute the transcript list as one commit that also settles the seen marks it says are
@@ -492,7 +474,8 @@ export class Host {
       )
         .map(({ id, owner }) => ({ id, owner }))
         .filter(({ owner }) => owner === undefined || listed.has(Number(owner.taskId)));
-      /** The conversation each run minted, which a successor's title names as its children. */
+      /** The conversation each run minted, which a successor's title names and a child's end
+       * closes. */
       const minted = new Map<number, number>();
       for (const { id, owner } of conversations)
         if (owner !== undefined) minted.set(Number(owner.taskId), id);
@@ -531,26 +514,22 @@ export class Host {
         if (node.conversations.length === 0) blocked.add(node.conversationId);
         else for (const owned of node.conversations) blocked.add(owned);
       }
-      // The runs' stored records, live or ended: which are children, and which conversations
-      // answered into a successor.
-      const children = new Set<number>();
-      const ended = new Set<number>();
-      const succeeded = new Set<number>();
+      // The runs' stored records: a successor continues its conversation elsewhere, and a child
+      // that has ended closes the conversation it minted.
+      const closed = new Set<number>();
       for (const run of runs) {
-        if (run.input.kind !== "successor") children.add(run.id);
-        else succeeded.add(run.conversationId);
-        if (run.state.status === "completing" || run.state.status === "terminal") ended.add(run.id);
+        if (run.input.kind === "successor") closed.add(run.conversationId);
+        else if (run.state.status === "completing" || run.state.status === "terminal") {
+          const id = minted.get(Number(run.id));
+          if (id !== undefined) closed.add(id);
+        }
       }
-      /** A conversation whose story continues elsewhere: a successor, or a child that has ended. */
-      const closed = ({ id, owner }: ListedConversation): boolean =>
-        succeeded.has(id) ||
-        (owner !== undefined && children.has(owner.taskId) && ended.has(owner.taskId));
       /** Whether the cascade stopped here with the next move the human's: an open frontier, or a
        * task that cannot move on its own. A closed branch's failure crosses upstream as its
        * result. An aborted run is the human's own hand, so it never flags. */
       const stopped = (conversation: ListedConversation): boolean => {
         if (blocked.has(conversation.id)) return true;
-        if (closed(conversation)) return false;
+        if (closed.has(conversation.id)) return false;
         if (conversation.failure === "aborted") return false;
         return !cascade.has(conversation.id);
       };
@@ -585,16 +564,13 @@ export class Host {
     for (const listener of this.#listeners) listener(this.#summaries);
   }
 
-  async listen(): Promise<void> {
-    const bound = new Promise<{ port: number }>((resolve) => {
-      this.#server = serve(
-        { fetch: this.app.fetch, port: this.#options.port, hostname: this.#options.hostname },
-        ({ port }) => resolve({ port }),
-      );
-    });
-    this.#port = (await bound).port;
-    process.stdout.write(`key host on ${this.url}\n`);
-    this.#harness.resume();
+  /** Serve the HTTP surface, announce the bound port, and resume scheduling. */
+  listen(): void {
+    this.#server = serve(
+      { fetch: this.#app.fetch, port: this.#options.port, hostname: this.#options.hostname },
+      ({ port }) => process.stdout.write(`key host on http://${this.#options.hostname}:${port}\n`),
+    );
+    this.resume();
   }
 
   async close(): Promise<void> {
