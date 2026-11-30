@@ -90,7 +90,7 @@ type ConversationTaskState =
 /** A child or successor submits one prompt to its fresh conversation and returns the final text. */
 export const CONVERSATION_TASK = "key.conversation";
 
-export const conversationTask = (git: Git) =>
+const conversationTask = (git: Git) =>
   defineTask<ConversationTaskInput, ConversationTaskState, string>({
     name: CONVERSATION_TASK,
     // A v1 worker stored its branch and base; v2 stores its name. Nothing migrates, so a stale
@@ -171,9 +171,9 @@ function answerOf(entry: EntryRecord | undefined): string {
   return contentText(message.content, "");
 }
 
-/** What answerOfRun and successorPrompt need of a runtime or tool api: one commit. */
+/** What answerOfRun and successorPrompt need of a task runtime: one commit, which hands back nothing. */
 type Commits = {
-  commit(change: (tx: Tx) => unknown, context: Context): Promise<unknown>;
+  commit(change: (tx: Tx) => unknown, context: Context): Promise<void>;
 };
 
 /** Submit one prompt to a conversation and return its answer; `undefined` when the run aborted. */
@@ -339,37 +339,13 @@ const RunChildren = defineDoc<
   checkpointWhen: () => false,
 });
 
-/** Start one child in a fresh conversation, reattaching on replay; `configure` gives it its shape. */
-async function startChild(
-  api: ToolExecutionApi,
-  context: Context,
-  taskDefinition: ConversationTaskDefinition,
-  input: Extract<ConversationTaskInput, { kind: "worker" | "researcher" }>,
-  configure: (tx: Tx, conversation: ConversationId) => Promise<void>,
-): Promise<TaskId<string>> {
-  return api.commit(async (tx) => {
-    const children = await tx.doc(RunChildren, api.conversationId);
-    const existing = children[api.taskId];
-    if (existing !== undefined) return existing.child;
-    const entry = await tx.latestEntryId(api.conversationId);
-    if (entry === undefined)
-      throw new Error(`startChild: conversation ${api.conversationId} is empty`);
-    const task = await createConversationTask(tx, taskDefinition, input);
-    const conversation = await tx.createConversation({
-      ownership: { kind: "task", taskId: task },
-    });
-    await configure(tx, conversation.id);
-    children[api.taskId] = { entry, child: task };
-    return task;
-  }, context);
-}
-
 function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
   async function configureChild(
     tx: Tx,
     conversation: ConversationId,
     models: Models,
-    options: { readonly cwd: string | undefined; readonly instructions: string },
+    cwd: string | undefined,
+    instructions: string,
   ): Promise<void> {
     const child = (await tx.doc(ModelDefaultsDoc)).child;
     if (child === undefined) throw new Error("child: no model default: set one with /model");
@@ -378,12 +354,37 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
       throw new Error(`child: unknown model ${child.provider}/${child.modelId}`);
     const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
     await configure(tx, conversation, {
-      cwd: options.cwd,
+      cwd,
       model: child,
       thinkingLevel: clampThinkingLevel(model, level),
-      instructions: options.instructions,
+      instructions,
       tools: { remove: [DelegateImplementation, DelegateResearch] },
     });
+  }
+
+  /** Start one child in a fresh conversation, reattaching on replay. */
+  async function startChild(
+    api: ToolExecutionApi,
+    context: Context,
+    input: Extract<ConversationTaskInput, { kind: "worker" | "researcher" }>,
+    cwd: string | undefined,
+    instructions: string,
+  ): Promise<TaskId<string>> {
+    return api.commit(async (tx) => {
+      const children = await tx.doc(RunChildren, api.conversationId);
+      const existing = children[api.taskId];
+      if (existing !== undefined) return existing.child;
+      const entry = await tx.latestEntryId(api.conversationId);
+      if (entry === undefined)
+        throw new Error(`startChild: conversation ${api.conversationId} is empty`);
+      const task = await createConversationTask(tx, taskDefinition, input);
+      const conversation = await tx.createConversation({
+        ownership: { kind: "task", taskId: task },
+      });
+      await configureChild(tx, conversation.id, api.models, cwd, instructions);
+      children[api.taskId] = { entry, child: task };
+      return task;
+    }, context);
   }
 
   const DelegateImplementation = defineTool({
@@ -409,13 +410,9 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
       const taskId = await startChild(
         api,
         context,
-        taskDefinition,
         { kind: "worker", name, prompt },
-        (tx, conversation) =>
-          configureChild(tx, conversation, api.models, {
-            cwd: path,
-            instructions: WORKER_INSTRUCTIONS,
-          }),
+        path,
+        WORKER_INSTRUCTIONS,
       );
       return {
         output: [
@@ -444,13 +441,9 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
       const taskId = await startChild(
         api,
         context,
-        taskDefinition,
         { kind: "researcher", prompt },
-        (tx, conversation) =>
-          configureChild(tx, conversation, api.models, {
-            cwd,
-            instructions: RESEARCHER_INSTRUCTIONS,
-          }),
+        cwd,
+        RESEARCHER_INSTRUCTIONS,
       );
       return {
         output: [
