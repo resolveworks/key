@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { clampThinkingLevel, contentText, type Models } from "@earendil-works/pi-ai";
 import {
@@ -22,7 +23,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
-import type { Git } from "./git.ts";
+import { answer, type Git } from "./git.ts";
 import { ModelDefaultsDoc } from "./models.ts";
 import { RECALL } from "./recall.ts";
 import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
@@ -70,6 +71,20 @@ export const WORKER_INSTRUCTIONS =
   "You are an implementation worker completing one delegated task in your own git worktree and branch. Your project instructions are already in your system prompt. Stay within the requested scope. Implement and test the changes, and commit any resulting work before finishing. If you cannot finish, commit a sound checkpoint. Report what changed, how you verified it, and anything left undone.";
 export const RESEARCHER_INSTRUCTIONS =
   "You are a researcher answering one delegated question in a fresh context. Your project instructions are already in your system prompt. Investigate the relevant code, documentation, or external sources. Produce findings, not code changes. Return a self-contained answer with concrete source references, distinguish verified facts from inference, and state any remaining uncertainties. Your answer is the whole hand-off: end the turn with the findings as the final message, and do not write them to a file.";
+
+/** What a conversation's prompt states about where it runs: its directory, branch, and repository. */
+async function workspace(cwd: string | undefined): Promise<string | undefined> {
+  if (cwd === undefined) return undefined;
+  const commonDir = (
+    await answer(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
+  )?.trim();
+  if (!commonDir) return `Your workspace is ${cwd}.`;
+  const repo = dirname(commonDir);
+  const branch = (await answer(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd))?.trim();
+  return branch
+    ? `Your workspace is ${cwd}, on branch ${branch} of ${repo}.`
+    : `Your workspace is ${cwd}, at a detached HEAD of ${repo}.`;
+}
 
 /** A worker, researcher, or the successor of a run: a task in a fresh conversation. */
 export type ConversationTaskInput =
@@ -473,6 +488,7 @@ export const keySystem = (git: Git) => {
         () => "You are an agent operating inside key, a durable coding-agent harness.",
         { tag: false },
       ),
+      section("workspace", (input) => workspace(input.agent.cwd)),
       section("recall", () => RECALL),
     ],
     hooks: [
