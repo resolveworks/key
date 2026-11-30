@@ -1,68 +1,60 @@
-// hono routes over the host: TypeBox-validated bodies, SSE for the two streams.
+// hono routes over the host: schema-checked bodies, SSE for the two streams.
 
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentState, ConversationView, EntryId } from "@earendil-works/pi-durable";
+import {
+  bool,
+  compile,
+  num,
+  obj,
+  oneOf,
+  opt,
+  type ParseResult,
+  str,
+} from "@earendil-works/pi-schema";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { validator } from "hono/validator";
-import Type, { type Static } from "typebox";
-import { Parse, ParseError, Parser } from "typebox/value";
-import { TARGETS, type Target } from "./defaults.ts";
+import { TARGETS } from "./defaults.ts";
 import type { Host, Summary } from "./host.ts";
 import { THINKING_LEVELS } from "./thinking.ts";
 
 /** A prompt: at least one character that is not whitespace. */
-const Prompt = Type.String({ pattern: "\\S" });
+const Prompt = str({ pattern: "\\S" });
 
-const RunInput = Type.Object({
-  prompt: Prompt,
-  cwd: Type.String({ minLength: 1 }),
-});
+const RunInput = compile(obj({ prompt: Prompt, cwd: str({ minLength: 1 }) }));
 
-const MessageInput = Type.Object({ prompt: Prompt });
+const MessageInput = compile(obj({ prompt: Prompt }));
 
-const ForkInput = Type.Object({ at: Type.Optional(Type.Number()) });
+const ForkInput = compile(obj({ at: opt(num()) }));
 
-const CwdInput = Type.Object({
-  path: Type.String({ minLength: 1 }),
-  cwd: Type.Optional(Type.String({ minLength: 1 })),
-});
+const CwdInput = compile(obj({ path: str({ minLength: 1 }), cwd: opt(str({ minLength: 1 })) }));
 
-const CompleteInput = Type.Object({
-  cwd: Type.String({ minLength: 1 }),
-  text: Type.String(),
-  force: Type.Optional(Type.Boolean()),
-});
+const CompleteInput = compile(obj({ cwd: str({ minLength: 1 }), text: str(), force: opt(bool()) }));
 
-const DefaultTarget = Type.Unsafe<Target>({ type: "string", enum: [...TARGETS] });
+const DefaultTarget = oneOf(TARGETS);
 
-const ModelDefaultInput = Type.Object({
-  target: DefaultTarget,
-  provider: Type.String({ minLength: 1 }),
-  modelId: Type.String({ minLength: 1 }),
-});
+const ModelDefaultInput = compile(
+  obj({ target: DefaultTarget, provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) }),
+);
 
-const ThinkingInput = Type.Object({
-  target: DefaultTarget,
-  level: Type.Unsafe<ModelThinkingLevel>({ type: "string", enum: [...THINKING_LEVELS] }),
-});
+const ThinkingInput = compile(obj({ target: DefaultTarget, level: oneOf(THINKING_LEVELS) }));
 
-const LoginInput = Type.Object({
-  provider: Type.String({ minLength: 1 }),
-  type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]),
-});
+const LoginInput = compile(
+  obj({ provider: str({ minLength: 1 }), type: oneOf(["api_key", "oauth"]) }),
+);
 
-const LoginAnswerInput = Type.Object({
-  id: Type.Number(),
-  value: Type.String(),
-});
+const LoginAnswerInput = compile(obj({ id: num(), value: str() }));
 
-const EntriesQuery = Type.Object({
-  minEntryId: Type.Optional(Type.Number()),
-  maxEntryId: Type.Optional(Type.Number()),
-  order: Type.Optional(Type.Union([Type.Literal("ascending"), Type.Literal("descending")])),
-  limit: Type.Number(),
-});
+// Only the query coerces: its numbers and enum arrive as text.
+const EntriesQuery = compile(
+  obj({
+    minEntryId: opt(num()),
+    maxEntryId: opt(num()),
+    order: opt(oneOf(["ascending", "descending"])),
+    limit: num(),
+  }),
+  { coerce: true },
+);
 
 const index = `key host
 
@@ -86,13 +78,10 @@ const index = `key host
   POST /api/login/abort                cancel the login
 `;
 
-/** A parse failure answers as the paths the schema failed on; everything else, as itself. */
-function answer(error: unknown): string {
-  if (error instanceof ParseError)
-    return error.cause.errors
-      .map(({ instancePath, message }) => `${instancePath} ${message}`)
-      .join("; ");
-  return String(error);
+/** A request value its schema refused: the answer is the paths it failed on. */
+function accept<T>(result: ParseResult<T>): T {
+  if (result.ok) return result.value;
+  throw new Error(result.errors.map(({ path, message }) => `${path} ${message}`).join("; "));
 }
 
 /** Chained so its type carries every route to the client. */
@@ -112,7 +101,7 @@ export function api(host: Host) {
       )
       .get(
         "/api/conversations/:id/entries",
-        validator("query", (query) => Parser(EntriesQuery, query) as Static<typeof EntriesQuery>),
+        validator("query", (query) => accept(EntriesQuery.parse(query))),
         async (c) => {
           const { limit, minEntryId, maxEntryId, order } = c.req.valid("query");
           return c.json(
@@ -156,7 +145,7 @@ export function api(host: Host) {
       })
       .post(
         "/api/conversations/:id/messages",
-        validator("json", (body) => Parse(MessageInput, body)),
+        validator("json", (body) => accept(MessageInput.validate(body))),
         async (c) => {
           const { prompt } = c.req.valid("json");
           await host.continue(Number(c.req.param("id")), prompt);
@@ -169,7 +158,7 @@ export function api(host: Host) {
       })
       .post(
         "/api/conversations/:id/fork",
-        validator("json", (body) => Parse(ForkInput, body)),
+        validator("json", (body) => accept(ForkInput.validate(body))),
         async (c) => {
           const { at } = c.req.valid("json");
           const conversation = await host.fork(
@@ -181,7 +170,7 @@ export function api(host: Host) {
       )
       .post(
         "/api/run",
-        validator("json", (body) => Parse(RunInput, body)),
+        validator("json", (body) => accept(RunInput.validate(body))),
         async (c) => {
           const { prompt, cwd } = c.req.valid("json");
           const conversation = await host.run(cwd, prompt);
@@ -190,7 +179,7 @@ export function api(host: Host) {
       )
       .post(
         "/api/cwd",
-        validator("json", (body) => Parse(CwdInput, body)),
+        validator("json", (body) => accept(CwdInput.validate(body))),
         (c) => {
           const { path, cwd } = c.req.valid("json");
           return c.json({ cwd: host.resolveCwd(path, cwd) });
@@ -199,7 +188,7 @@ export function api(host: Host) {
       .get("/api/models", async (c) => c.json(await host.modelSettings()))
       .post(
         "/api/models/defaults",
-        validator("json", (body) => Parse(ModelDefaultInput, body)),
+        validator("json", (body) => accept(ModelDefaultInput.validate(body))),
         async (c) => {
           const { target, provider, modelId } = c.req.valid("json");
           await host.setModelDefault(target, { provider, modelId });
@@ -209,7 +198,7 @@ export function api(host: Host) {
       .get("/api/thinking", async (c) => c.json({ defaults: await host.thinkingDefaults() }))
       .post(
         "/api/thinking",
-        validator("json", (body) => Parse(ThinkingInput, body)),
+        validator("json", (body) => accept(ThinkingInput.validate(body))),
         async (c) => {
           const { target, level } = c.req.valid("json");
           await host.setThinkingDefault(target, level);
@@ -219,7 +208,7 @@ export function api(host: Host) {
       .get("/api/providers", async (c) => c.json(await host.providers()))
       .post(
         "/api/login",
-        validator("json", (body) => Parse(LoginInput, body)),
+        validator("json", (body) => accept(LoginInput.validate(body))),
         (c) => {
           const { provider, type } = c.req.valid("json");
           host.startLogin(provider, type);
@@ -241,7 +230,7 @@ export function api(host: Host) {
       })
       .post(
         "/api/login/respond",
-        validator("json", (body) => Parse(LoginAnswerInput, body)),
+        validator("json", (body) => accept(LoginAnswerInput.validate(body))),
         (c) => {
           const login = host.login;
           if (login === undefined) throw new Error("no login in progress");
@@ -258,14 +247,14 @@ export function api(host: Host) {
       })
       .post(
         "/api/complete",
-        validator("json", (body) => Parse(CompleteInput, body)),
+        validator("json", (body) => accept(CompleteInput.validate(body))),
         async (c) => {
           const { cwd, text, force } = c.req.valid("json");
           return c.json(await host.complete(cwd, text, force ?? false, c.req.raw.signal));
         },
       )
       // A stack trace is the error message: everything the host throws answers as itself.
-      .onError((error, c) => c.text(answer(error), 500))
+      .onError((error, c) => c.text(String(error), 500))
       .notFound((c) => c.text("not found", 404))
   );
 }
