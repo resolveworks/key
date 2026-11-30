@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
 import { cycle, freshCwd, inheritCwd, keybinds, rows, stepList } from "../src/client.ts";
 import { dot } from "../src/footer.ts";
@@ -9,7 +9,6 @@ import { style } from "../src/theme.ts";
 
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
-  kind: "kickoff",
   title: `task ${id}`,
   cwd: "/key/repo",
   depth,
@@ -21,7 +20,6 @@ const summary = (id: number, attention: boolean, depth = 0, streaming = false): 
  * worktree its name minted — elsewhere than the checkout it was cut from. */
 const child = (id: number, name: string, attention = false): Summary => ({
   ...summary(id, attention, 1),
-  kind: "worker",
   title: name,
   cwd: `/key/worktrees/${name}`,
 });
@@ -129,66 +127,80 @@ describe("stepList", () => {
 
 describe("rows", () => {
   const warning = style.warning("!");
-  const titles = (listed: readonly Summary[]) => rows(listed).map(({ label }) => label);
-  const words = (listed: readonly Summary[]) => rows(listed).map(({ description }) => description);
+  const labels = (listed: readonly Summary[]) => rows(listed).map(({ label }) => label);
+  /** The column a row's title starts in, styles aside. */
+  const start = (label: string, title: string): number =>
+    stripTerminalSequences(label).indexOf(title);
 
-  test("the id leads the title, padded to the widest in the list", () => {
-    expect(titles([summary(4, false), summary(12, false)])).toEqual([
-      `${dot(false)}   #4   task 4`,
-      `${dot(false)}   #12  task 12`,
+  test("a row is one line — place, mark, title — with no id and no description column", () => {
+    const listed = [{ ...summary(1234, false), title: "rework the /list rows" }];
+    expect(rows(listed)).toEqual([
+      { value: "1234", label: `${style.dim("repo")}  ${dot(false)}   rework the /list rows` },
     ]);
+    // The id is an internal counter: no row spells it.
+    expect(labels(listed).some((label) => label.includes("1234"))).toBe(false);
   });
 
-  test("the green dot streams and the amber mark asks, with depth indenting both", () => {
-    expect(titles([summary(6, false, 1, true)])).toEqual([`  ${dot(true)}   #6  task 6`]);
-    expect(titles([summary(7, true, 2, true)])).toEqual([`    ${dot(true)} ${warning} #7  task 7`]);
-  });
-
-  test("a place is drawn on the row that changes it, and nowhere below it", () => {
+  test("the place is the head's own directory; the rows below it are blanks of the same width", () => {
     const listed = [
-      { ...summary(9, false), cwd: "/key/other" },
+      { ...summary(9, false), title: "rework the /list rows" },
+      { ...child(10, "list-rows"), title: "does SelectList paint descriptions?" },
+    ];
+    expect(labels(listed)).toEqual([
+      `${style.dim("repo")}  ${dot(false)}   rework the /list rows`,
+      // The place column (4 + its gap) and the depth indent, so the titles line up.
+      `        ${dot(false)}   does SelectList paint descriptions?`,
+    ]);
+    // A child's own directory is its worktree, and appears nowhere in the list.
+    expect(labels(listed).some((label) => label.includes("worktrees"))).toBe(false);
+  });
+
+  test("two cascades in one directory both say its place, and their titles start together", () => {
+    const listed = [
+      { ...summary(9, false), cwd: "/key/elsewhere", title: "the newer" },
       child(10, "late"),
-      { ...summary(1, false), cwd: "/key/other" }, // the row above's place: it says nothing
+      { ...summary(3, false), cwd: "/key/elsewhere", title: "the older" },
       child(2, "fix"),
-      { ...summary(3, false), cwd: "/key/elsewhere" },
     ];
-    expect(words(listed)).toEqual([
-      "kickoff · /key/other",
-      undefined,
-      undefined,
-      undefined,
-      "kickoff · /key/elsewhere",
+    expect(labels(listed)).toEqual([
+      `${style.dim("elsewhere")}  ${dot(false)}   the newer`,
+      `${" ".repeat(11)}  ${dot(false)}   late`,
+      `${style.dim("elsewhere")}  ${dot(false)}   the older`,
+      `${" ".repeat(11)}  ${dot(false)}   fix`,
     ]);
   });
 
-  test("a place under the home directory reads as ~", () => {
+  test("a place is a directory's own name, however long the path above it", () => {
     const cwd = join(homedir(), "Projects/key");
-    expect(words([{ ...summary(1, false), cwd }])).toEqual(["kickoff · ~/Projects/key"]);
+    expect(labels([{ ...summary(1, false), cwd }])).toEqual([
+      `${style.dim("key")}  ${dot(false)}   task 1`,
+    ]);
   });
 
-  test("the place speaks on the row that changes it, the state word everywhere else", () => {
-    const listed: Summary[] = [
-      { ...summary(12, false), title: "rework the /list rows", state: "running" },
-      { ...child(13, "list-rows"), state: "running" },
-      { ...child(14, "list-rows"), kind: "successor", title: "after #13", state: "waiting" },
-      {
-        ...child(15, "list-rows"),
-        kind: "researcher",
-        title: "does SelectList paint descriptions?",
-        attention: true,
-        state: "your move",
-      },
-      { ...child(16, "list-rows"), state: "failed: model_error" },
-      { ...summary(17, false), state: "running" }, // a second cascade here: the place was said
+  test("a narrower place pads to the widest, so titles start in one column", () => {
+    const listed = [
+      { ...summary(4, false), cwd: "/key/elsewhere", title: "the newer" },
+      { ...summary(3, false), cwd: "/key/repo", title: "the older" },
     ];
-    expect(words(listed)).toEqual([
-      "kickoff · /key/repo", // the cascade's place, once, on its head row
-      "worker · running", // a worker's place is its cascade's, so it never draws one
-      "successor · waiting",
-      "researcher · your move",
-      "worker · failed: model_error",
-      "kickoff · running",
-    ]);
+    const drawn = labels(listed);
+    expect(drawn[1]).toBe(`${style.dim("repo".padEnd(9))}  ${dot(false)}   the older`);
+    expect(start(drawn[0], "the newer")).toBe(start(drawn[1], "the older"));
+  });
+
+  test("the dot streams and the bang asks; the bang's empty slot keeps the title in its column", () => {
+    const head = summary(1, false);
+    const quiet = labels([head, { ...summary(6, false, 1, true), title: "quiet" }])[1];
+    const asked = labels([head, { ...summary(7, true, 1, true), title: "asked" }])[1];
+    expect(quiet).toBe(`        ${dot(true)}   quiet`);
+    expect(asked).toBe(`        ${dot(true)} ${warning} asked`);
+    expect(start(quiet, "quiet")).toBe(start(asked, "asked"));
+    // Deeper rows indent their mark, and only their mark.
+    const deep = labels([head, { ...summary(8, false, 2), title: "deep" }])[1];
+    expect(deep).toBe(`${" ".repeat(10)}${dot(false)}   deep`);
+  });
+
+  test("while no head has a directory, no place column and no gap precede the mark", () => {
+    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual([`${dot(false)}   task 1`]);
   });
 
   test("an empty list is no rows at all", () => {

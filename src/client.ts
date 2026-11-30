@@ -2,8 +2,7 @@
 // and every view's own draft — and renders the whole screen from that state on change.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AuthType } from "@earendil-works/pi-ai";
@@ -741,37 +740,30 @@ export function inheritCwd(summaries: readonly Summary[], id: number): string | 
   return head.cwd;
 }
 
-/** The list's rows: the id left of the title, padded to the widest, and one dim word on the right —
- * what started the conversation, and either the cascade's place where the row changes it or what the
- * conversation is doing. A child's place is its cascade's, so only a kickoff ever says one. */
+/** The list's rows, one line each read left to right: the cascade's place on its head row, the mark,
+ * and the title. There is no right-hand column, so a title takes whatever the terminal has left. */
 export function rows(summaries: readonly Summary[]): SelectItem[] {
-  const widest = Math.max(0, ...summaries.map(({ id }) => String(id).length));
-  // The place belongs to the cascade, not the row: a kickoff hands its own to its children, so a
-  // child never repeats it and the place is said once, where it changed from the row above.
-  let place: string | undefined;
-  let above: string | undefined;
-  return summaries.map((summary) => {
-    if (summary.depth === 0) place = summary.cwd;
-    const moved = place !== above && place !== undefined ? shorten(place) : undefined;
-    above = place;
-    const right = moved ?? summary.state;
-    return {
-      value: String(summary.id),
-      label: `${mark(summary)} #${String(summary.id).padEnd(widest)}  ${summary.title}`,
-      ...(right === undefined ? {} : { description: `${summary.kind} · ${right}` }),
-    };
+  /** A cascade's place as a person reads it — its directory's own name — on its head row only. */
+  const place = (summary: Summary): string | undefined =>
+    summary.depth === 0 && summary.cwd !== undefined ? basename(summary.cwd) : undefined;
+  const places = summaries.map(place);
+  // The column is as wide as the widest place in the list, and absent when no head has one yet:
+  // a column of blanks would indent every row for nothing. Below the head the column is blanks,
+  // so the titles line up.
+  const width = Math.max(0, ...places.map((name) => name?.length ?? 0));
+  return summaries.map((summary, at) => {
+    const name = places[at];
+    const column =
+      width === 0
+        ? ""
+        : `${name === undefined ? " ".repeat(width) : style.dim(name.padEnd(width))}  `;
+    return { value: String(summary.id), label: `${column}${mark(summary)} ${summary.title}` };
   });
 }
 
 /** The mark that opens a row: its depth, its dot, and the bang of a stop no one has looked at. */
 function mark({ depth, streaming, attention }: Summary): string {
   return `${"  ".repeat(depth)}${dot(streaming)} ${attention ? style.warning("!") : " "}`;
-}
-
-/** A place as a person reads it: under the home directory, `~` for it. */
-function shorten(cwd: string): string {
-  const home = homedir();
-  return cwd === home || cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
 }
 
 /** The places that need a human as a ring: a drafted composer first, then the attention

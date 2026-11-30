@@ -440,13 +440,11 @@ describe("host", () => {
     expect(second.summaries).toEqual([
       {
         id,
-        kind: "kickoff",
         title: "say hello",
         cwd: cwd,
         depth: 0,
         streaming: false,
         attention: true,
-        state: "your move",
       },
     ]);
     // The stop survived the restart unseen: looking at it retires the mark again.
@@ -494,13 +492,11 @@ describe("host", () => {
     expect(second.summaries).toEqual([
       {
         id,
-        kind: "kickoff",
         title: "say hello",
         cwd: cwd,
         depth: 0,
         streaming: true,
         attention: false,
-        state: "running",
       },
     ]);
     await second.close();
@@ -527,7 +523,7 @@ describe("host", () => {
     const listed = await list.until((frame: readonly Summary[]) => frame.length > 0);
     await list.close();
     // The run's one conversation is listed, named by the prompt's first line.
-    expect(listed[0]).toMatchObject({ id, kind: "kickoff", title: "say hello" });
+    expect(listed[0]).toMatchObject({ id, title: "say hello" });
   });
 
   test("a fork inherits the history to its entry and lists as its own cascade", async () => {
@@ -560,7 +556,6 @@ describe("host", () => {
     );
     await list.close();
     expect(listed.find(({ id }) => id === fork)).toMatchObject({
-      kind: "kickoff",
       title: "say hello",
       cwd: cwd,
       depth: 0,
@@ -674,7 +669,7 @@ describe("host", () => {
     expect(await invalid.text()).toContain("/at");
   });
 
-  test("a delegating kickoff lists its worker by name and its successor by its child", async () => {
+  test("a delegating kickoff lists its worker by name and its successor by the question", async () => {
     const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
     const list = await openList();
@@ -682,11 +677,11 @@ describe("host", () => {
     const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
     await list.close();
 
-    // A kickoff is its question, a worker its name, and a successor the child that fed it.
-    expect(listed.map(({ kind, title, depth }) => ({ kind, title, depth }))).toEqual([
-      { kind: "kickoff", title: "kick off", depth: 0 },
-      { kind: "worker", title: "a", depth: 1 },
-      { kind: "successor", title: `after #${listed[1].id}`, depth: 1 },
+    // A kickoff is its question, a worker its name, and a successor continues the question.
+    expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
+      { title: "kick off", depth: 0 },
+      { title: "a", depth: 1 },
+      { title: "kick off", depth: 1 },
     ]);
     // The child's conversation lists beneath its kickoff.
     expect(listed[1].id).toBeGreaterThan(listed[0].id);
@@ -710,21 +705,22 @@ describe("host", () => {
     faux.setResponses([delegated, answer, answer, answer]);
     const list = await openList();
     await runId("research the list");
-    const listed = await list.until((frame: readonly Summary[]) =>
-      frame.some(({ kind, attention }) => kind === "successor" && attention),
+    const listed = await list.until(
+      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
     );
     await list.close();
 
-    expect(listed.map(({ kind, title, state }) => ({ kind, title, state }))).toEqual([
-      { kind: "kickoff", title: "research the list", state: undefined },
-      { kind: "researcher", title: "does SelectList paint descriptions?", state: undefined },
-      { kind: "successor", title: `after #${listed[1].id}`, state: "your move" },
+    // The successor carries the cascade's question, not the child that fed it.
+    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
+      { title: "research the list", attention: false },
+      { title: "does SelectList paint descriptions?", attention: false },
+      { title: "research the list", attention: true },
     ]);
     // A researcher reads where its kickoff runs; only a worker gets a worktree of its own.
     expect(listed[1].cwd).toBe(cwd);
   });
 
-  test("a row says what its run is doing, and a settled kickoff that yielded says nothing", async () => {
+  test("a settled kickoff that yielded is quiet while its child's run streams", async () => {
     const child = held("a answers");
     const answer = route(turn("a is on its way"), { "task for a": child.step });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
@@ -734,19 +730,22 @@ describe("host", () => {
     // The kickoff ended, yielding to the child it started; the child's own run is in flight.
     const listed = await list.until(
       (frame: readonly Summary[]) =>
-        frame.some(({ kind, state }) => kind === "kickoff" && state === undefined) &&
-        frame.some(({ kind, state }) => kind === "worker" && state === "running"),
+        frame.some(({ title, streaming }) => title === "kick off" && !streaming) &&
+        frame.some(({ title, streaming }) => title === "a" && streaming),
     );
     child.release();
     // The successor it yields to ends the cascade; nothing is cut off by closing the host.
-    await list.until((frame: readonly Summary[]) =>
-      frame.some(({ kind, attention }) => kind === "successor" && attention),
+    await list.until(
+      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
     );
     await list.close();
 
-    expect(listed.map(({ kind, state }) => ({ kind, state }))).toEqual([
-      { kind: "kickoff", state: undefined },
-      { kind: "worker", state: "running" },
+    // The yielded kickoff asks nothing of anyone: the dot on the child is the whole story.
+    expect(
+      listed.map(({ title, streaming, attention }) => ({ title, streaming, attention })),
+    ).toEqual([
+      { title: "kick off", streaming: false, attention: false },
+      { title: "a", streaming: true, attention: false },
     ]);
   });
 
@@ -756,18 +755,17 @@ describe("host", () => {
     const list = await openList();
     await runId("kick off");
     const listed = await list.until(
-      (frame: readonly Summary[]) =>
-        frame.length === 3 &&
-        frame.some(({ kind, attention }) => kind === "successor" && attention),
+      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
     );
     await list.close();
 
-    // The parent yielded to its heir. Only the heir is left.
-    expect(listed.map(({ kind, title, attention }) => ({ kind, title, attention }))).toEqual([
-      { kind: "kickoff", title: "kick off", attention: false },
-      { kind: "worker", title: "a", attention: false },
-      { kind: "successor", title: `after #${listed[1].id}`, attention: true },
+    // The parent yielded to its heir, which carries the cascade's question. Only it is left.
+    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
+      { title: "kick off", attention: false },
+      { title: "a", attention: false },
+      { title: "kick off", attention: true },
     ]);
+    expect(heirOf(listed).id).toBe(listed[2].id);
   });
 
   test("a run that ends without an answer needs attention", async () => {
@@ -781,11 +779,11 @@ describe("host", () => {
     );
     await list.close();
 
-    // The row names the failure the dot alone cannot: the run died of a model error.
+    // The dot stops and the bang asks; the list never spells the reason out — the transcript
+    // carries the model's own error text.
     expect(listed.find((item) => item.title === "say hello")).toMatchObject({
       streaming: false,
       attention: true,
-      state: "failed: model_error",
     });
   });
 
@@ -900,7 +898,7 @@ describe("host", () => {
     expect(midway.map(({ title }) => title)).toEqual([
       "the second",
       "b",
-      `after #${midway[1].id}`,
+      "the second", // the second cascade's successor, carrying its question
       "the first",
       "a",
     ]);
@@ -914,10 +912,10 @@ describe("host", () => {
     expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
       { title: "the second", depth: 0 },
       { title: "b", depth: 1 },
-      { title: `after #${listed[1].id}`, depth: 1 },
+      { title: "the second", depth: 1 },
       { title: "the first", depth: 0 },
       { title: "a", depth: 1 },
-      { title: `after #${listed[4].id}`, depth: 1 },
+      { title: "the first", depth: 1 },
     ]);
     expect(listed[3].id).toBeLessThan(listed[0].id);
     expect(listed[5].id).toBeGreaterThan(listed[2].id);
@@ -940,13 +938,14 @@ describe("host", () => {
     const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 5));
     await list.close();
 
-    // Each wave's successor names the children whose results it received: its own block's.
+    // Both waves carry the cascade's question: a successor is the cascade continuing, not its
+    // children restated.
     expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
       { title: "kick off", depth: 0 },
       { title: "a", depth: 1 },
-      { title: `after #${listed[1].id}`, depth: 1 },
+      { title: "kick off", depth: 1 },
       { title: "b", depth: 2 },
-      { title: `after #${listed[3].id}`, depth: 2 },
+      { title: "kick off", depth: 2 },
     ]);
   });
 
@@ -1106,9 +1105,14 @@ describe("host", () => {
     return summary.id;
   }
 
-  /** The one successor row in a list: its title names the children whose results fed it. */
+  /** The newest successor row in a list: below a head, and carrying that head's title as the
+   * cascade's question. */
   function heirOf(listed: readonly Summary[]): Summary {
-    const heir = listed.find(({ kind }) => kind === "successor");
+    const heir = listed.findLast((summary, at) => {
+      if (summary.depth === 0) return false;
+      const head = listed.slice(0, at).findLast(({ depth }) => depth === 0);
+      return head?.title === summary.title;
+    });
     if (heir === undefined) throw new Error("the list shows no successor");
     return heir;
   }
