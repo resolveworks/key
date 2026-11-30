@@ -1,13 +1,16 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
-import { cycle, freshCwd, inheritCwd, keybinds, line, stepList } from "../src/client.ts";
+import { cycle, freshCwd, inheritCwd, keybinds, rows, stepList } from "../src/client.ts";
 import { dot } from "../src/footer.ts";
 import type { Summary } from "../src/host.ts";
 import { style } from "../src/theme.ts";
 
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
-  label: `task ${id}`,
+  kind: "kickoff",
+  title: `task ${id}`,
   cwd: "/key/repo",
   depth,
   streaming,
@@ -18,6 +21,8 @@ const summary = (id: number, attention: boolean, depth = 0, streaming = false): 
  * worktree its name minted — elsewhere than the checkout it was cut from. */
 const child = (id: number, name: string, attention = false): Summary => ({
   ...summary(id, attention, 1),
+  kind: "worker",
+  title: name,
   cwd: `/key/worktrees/${name}`,
 });
 
@@ -122,16 +127,72 @@ describe("stepList", () => {
   });
 });
 
-describe("line", () => {
+describe("rows", () => {
   const warning = style.warning("!");
+  const titles = (listed: readonly Summary[]) => rows(listed).map(({ label }) => label);
+  const words = (listed: readonly Summary[]) => rows(listed).map(({ description }) => description);
+
+  test("the id leads the title, padded to the widest in the list", () => {
+    expect(titles([summary(4, false), summary(12, false)])).toEqual([
+      `${dot(false)}   #4   task 4`,
+      `${dot(false)}   #12  task 12`,
+    ]);
+  });
 
   test("the green dot streams and the amber mark asks, with depth indenting both", () => {
-    expect(line(summary(4, false))).toBe(`${dot(false)}   ${style.dim("repo")} · task 4`);
-    expect(line(summary(5, true))).toBe(`${dot(false)} ${warning} ${style.dim("repo")} · task 5`);
-    expect(line(summary(6, false, 1, true))).toBe(`  ${dot(true)}   ${style.dim("repo")} · task 6`);
-    expect(line(summary(7, true, 2, true))).toBe(
-      `    ${dot(true)} ${warning} ${style.dim("repo")} · task 7`,
-    );
+    expect(titles([summary(6, false, 1, true)])).toEqual([`  ${dot(true)}   #6  task 6`]);
+    expect(titles([summary(7, true, 2, true)])).toEqual([`    ${dot(true)} ${warning} #7  task 7`]);
+  });
+
+  test("a place is drawn on the row that changes it, and nowhere below it", () => {
+    const listed = [
+      { ...summary(9, false), cwd: "/key/other" },
+      child(10, "late"),
+      { ...summary(1, false), cwd: "/key/other" }, // the row above's place: it says nothing
+      child(2, "fix"),
+      { ...summary(3, false), cwd: "/key/elsewhere" },
+    ];
+    expect(words(listed)).toEqual([
+      "kickoff · /key/other",
+      undefined,
+      undefined,
+      undefined,
+      "kickoff · /key/elsewhere",
+    ]);
+  });
+
+  test("a place under the home directory reads as ~", () => {
+    const cwd = join(homedir(), "Projects/key");
+    expect(words([{ ...summary(1, false), cwd }])).toEqual(["kickoff · ~/Projects/key"]);
+  });
+
+  test("the place speaks on the row that changes it, the state word everywhere else", () => {
+    const listed: Summary[] = [
+      { ...summary(12, false), title: "rework the /list rows", state: "running" },
+      { ...child(13, "list-rows"), state: "running" },
+      { ...child(14, "list-rows"), kind: "successor", title: "after #13", state: "waiting" },
+      {
+        ...child(15, "list-rows"),
+        kind: "researcher",
+        title: "does SelectList paint descriptions?",
+        attention: true,
+        state: "your move",
+      },
+      { ...child(16, "list-rows"), state: "failed: model_error" },
+      { ...summary(17, false), state: "running" }, // a second cascade here: the place was said
+    ];
+    expect(words(listed)).toEqual([
+      "kickoff · /key/repo", // the cascade's place, once, on its head row
+      "worker · running", // a worker's place is its cascade's, so it never draws one
+      "successor · waiting",
+      "researcher · your move",
+      "worker · failed: model_error",
+      "kickoff · running",
+    ]);
+  });
+
+  test("an empty list is no rows at all", () => {
+    expect(rows([])).toEqual([]);
   });
 });
 

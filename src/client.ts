@@ -2,7 +2,8 @@
 // and every view's own draft — and renders the whole screen from that state on change.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AuthType } from "@earendil-works/pi-ai";
@@ -24,6 +25,7 @@ import {
   KeybindingsManager,
   matchesKey,
   ProcessTerminal,
+  type SelectItem,
   Spacer,
   setKeybindings,
   Text,
@@ -231,11 +233,7 @@ export async function open(base: string): Promise<void> {
     if (mode.kind === "list") {
       const page = mode;
       hidePrompt();
-      const list = selectList(
-        summaries.map((summary) => ({ value: String(summary.id), label: line(summary) })),
-        Math.max(1, tui.terminal.rows - 2),
-        { minPrimaryColumnWidth: 64, maxPrimaryColumnWidth: 64 },
-      );
+      const list = selectList(rows(summaries), Math.max(1, tui.terminal.rows - 2));
       const index = summaries.findIndex((summary) => summary.id === page.selected);
       if (index >= 0) list.setSelectedIndex(index);
       list.onSelectionChange = (item) => {
@@ -743,10 +741,37 @@ export function inheritCwd(summaries: readonly Summary[], id: number): string | 
   return head.cwd;
 }
 
-export function line(summary: Summary): string {
-  return `${"  ".repeat(summary.depth)}${dot(summary.streaming)} ${
-    summary.attention ? style.warning("!") : " "
-  } ${summary.cwd === undefined ? "" : `${style.dim(basename(summary.cwd))} · `}${summary.label}`;
+/** The list's rows: the id left of the title, padded to the widest, and one dim word on the right —
+ * what started the conversation, and either the cascade's place where the row changes it or what the
+ * conversation is doing. A child's place is its cascade's, so only a kickoff ever says one. */
+export function rows(summaries: readonly Summary[]): SelectItem[] {
+  const widest = Math.max(0, ...summaries.map(({ id }) => String(id).length));
+  // The place belongs to the cascade, not the row: a kickoff hands its own to its children, so a
+  // child never repeats it and the place is said once, where it changed from the row above.
+  let place: string | undefined;
+  let above: string | undefined;
+  return summaries.map((summary) => {
+    if (summary.depth === 0) place = summary.cwd;
+    const moved = place !== above && place !== undefined ? shorten(place) : undefined;
+    above = place;
+    const right = moved ?? summary.state;
+    return {
+      value: String(summary.id),
+      label: `${mark(summary)} #${String(summary.id).padEnd(widest)}  ${summary.title}`,
+      ...(right === undefined ? {} : { description: `${summary.kind} · ${right}` }),
+    };
+  });
+}
+
+/** The mark that opens a row: its depth, its dot, and the bang of a stop no one has looked at. */
+function mark({ depth, streaming, attention }: Summary): string {
+  return `${"  ".repeat(depth)}${dot(streaming)} ${attention ? style.warning("!") : " "}`;
+}
+
+/** A place as a person reads it: under the home directory, `~` for it. */
+function shorten(cwd: string): string {
+  const home = homedir();
+  return cwd === home || cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
 }
 
 /** The places that need a human as a ring: a drafted composer first, then the attention
