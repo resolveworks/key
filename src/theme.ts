@@ -8,6 +8,7 @@ import {
   type MarkdownTheme,
   okhslColor,
   parseColor,
+  type SelectListLayoutOptions,
   type SelectListTheme,
   styleTextWithAnsi,
   type TextAttributes,
@@ -27,11 +28,6 @@ const fg = {
   thinking: okhslColor(226, 0.07, 0.65),
   mdHeading: hex("#d6d94e"),
   mdLink: hex("#88a2e8"),
-  mdCode: hex("#b281d6"),
-  mdCodeBlock: hex("#68d391"),
-  mdListBullet: hex("#b281d6"),
-  diffAdded: hex("#68d391"),
-  diffRemoved: hex("#f08c66"),
 } as const;
 
 const bg = {
@@ -70,7 +66,6 @@ export const style = {
   italic: on(undefined, { italic: true }),
   underline: on(undefined, { underline: true }),
   thinking: on(fg.thinking, { italic: true }),
-  toolOutput: on(fg.muted),
   userBg: behind(bg.user),
   toolBg: {
     pending: behind(bg.toolPending),
@@ -87,17 +82,22 @@ export const selectTheme: SelectListTheme = {
   noMatch: (text) => style.dim(text),
 };
 
+export const LAYOUT: SelectListLayoutOptions = {
+  minPrimaryColumnWidth: 56,
+  maxPrimaryColumnWidth: 56,
+};
+
 export const markdown: MarkdownTheme = {
   heading: (value) => style.bold(on(fg.mdHeading)(value)),
   link: (value) => style.underline(on(fg.mdLink)(value)),
   linkUrl: (value) => style.muted(value),
-  code: (value) => on(fg.mdCode)(value),
-  codeBlock: (value) => on(fg.mdCodeBlock)(value),
+  code: style.accent,
+  codeBlock: style.success,
   codeBlockBorder: (value) => style.muted(value),
   quote: (value) => style.muted(value),
   quoteBorder: (value) => style.muted(value),
   hr: (value) => style.muted(value),
-  listBullet: (value) => on(fg.mdListBullet)(value),
+  listBullet: style.accent,
   bold: (value) => style.bold(value),
   italic: (value) => style.italic(value),
   underline: (value) => style.underline(value),
@@ -105,7 +105,7 @@ export const markdown: MarkdownTheme = {
 };
 
 export const diff = {
-  added: on(fg.diffAdded),
-  removed: on(fg.diffRemoved),
-  context: on(fg.muted),
+  added: style.success,
+  removed: style.error,
+  context: style.muted,
 };

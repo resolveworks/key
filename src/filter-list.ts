@@ -7,17 +7,16 @@ import {
   fuzzyFilter,
   getKeybindings,
   Input,
-  type SelectList,
+  SelectList,
   Spacer,
   Text,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { selectList } from "./list.ts";
-import { style } from "./theme.ts";
+import { LAYOUT, selectTheme, style } from "./theme.ts";
 
 const MAX_VISIBLE = 12;
 
-export type FilterListOptions<T> = {
+type FilterListOptions<T> = {
   keyOf: (item: T) => string;
   item: (item: T) => { label: string; description?: string };
   search: (item: T) => string;
@@ -94,12 +93,14 @@ export class FilterList<T> extends Container implements Focusable {
     const query = this.#search.getValue().trim();
     this.#filtered =
       query === "" ? this.#items : fuzzyFilter([...this.#items], query, this.#options.search);
-    const list = selectList(
+    const list = new SelectList(
       this.#filtered.map((item) => ({
         value: this.#options.keyOf(item),
         ...this.#options.item(item),
       })),
       this.#options.maxVisible ?? MAX_VISIBLE,
+      selectTheme,
+      LAYOUT,
     );
     const index = Math.max(
       this.#filtered.findIndex((item) => this.#options.keyOf(item) === this.#selectedKey),

@@ -101,8 +101,8 @@ function entryBlocks(entry: EntryRecord, calls: Calls): readonly Component[] {
 }
 
 /** The human's turn: a full-width box. */
-function userBlocks(message: Message): readonly Component[] {
-  const text = message.role === "user" ? contentText(message.content).trim() : "";
+function userBlocks(message: Extract<Message, { role: "user" }>): readonly Component[] {
+  const text = contentText(message.content).trim();
   if (text === "") return [];
   return [new Markdown(text, 1, 1, markdown, { color: style.text, bgColor: style.userBg })];
 }
@@ -235,7 +235,7 @@ function slotBody(slot: Call): string | undefined {
   const lines = output.split("\n");
   const shown = lines.slice(Math.max(0, lines.length - PREVIEW_LINES));
   const hidden = lines.length - shown.length;
-  const body = shown.map(style.toolOutput).join("\n");
+  const body = shown.map(style.muted).join("\n");
   const hint = style.muted(`... (${hidden} earlier lines)`);
   return hidden === 0 ? body : `${hint}\n${body}`;
 }
