@@ -83,6 +83,10 @@ WantedBy=default.target
 systemctl --user enable --now key
 ```
 
+A unit starts with the user manager's environment, not your shell's, so a service-run host hands its
+sandboxes only what the unit sets. Add `EnvironmentFile=` naming a file of `NAME=value` lines when
+tools inside conversations need credentials such as `GH_TOKEN`.
+
 ## Development
 
 From a checkout:
