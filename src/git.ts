@@ -31,9 +31,13 @@ export function noAnswer(error: unknown): boolean {
 
 /** Ask the port a question git may have no answer to, and answer `undefined` where `noAnswer` says
  * it has none: a directory outside any repository, a detached HEAD. */
-export async function answer(args: readonly string[], cwd: string): Promise<string | undefined> {
+export async function answer(
+  args: readonly string[],
+  cwd: string,
+  ask: Git = git,
+): Promise<string | undefined> {
   try {
-    return await git(args, cwd);
+    return await ask(args, cwd);
   } catch (error) {
     if (noAnswer(error)) return undefined;
     throw error;

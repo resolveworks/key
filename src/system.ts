@@ -73,14 +73,14 @@ export const RESEARCHER_INSTRUCTIONS =
   "You are a researcher answering one delegated question in a fresh context. Your project instructions are already in your system prompt. Investigate the relevant code, documentation, or external sources. Produce findings, not code changes. Return a self-contained answer with concrete source references, distinguish verified facts from inference, and state any remaining uncertainties. Your answer is the whole hand-off: end the turn with the findings as the final message, and do not write them to a file.";
 
 /** What a conversation's prompt states about where it runs: its directory, branch, and repository. */
-async function workspace(cwd: string | undefined): Promise<string | undefined> {
+async function workspace(git: Git, cwd: string | undefined): Promise<string | undefined> {
   if (cwd === undefined) return undefined;
   const commonDir = (
-    await answer(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
+    await answer(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, git)
   )?.trim();
   if (!commonDir) return `Your workspace is ${cwd}.`;
   const repo = dirname(commonDir);
-  const branch = (await answer(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd))?.trim();
+  const branch = (await answer(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd, git))?.trim();
   return branch
     ? `Your workspace is ${cwd}, on branch ${branch} of ${repo}.`
     : `Your workspace is ${cwd}, at a detached HEAD of ${repo}.`;
@@ -488,7 +488,7 @@ export const keySystem = (git: Git) => {
         () => "You are an agent operating inside key, a durable coding-agent harness.",
         { tag: false },
       ),
-      section("workspace", (input) => workspace(input.agent.cwd)),
+      section("workspace", (input) => workspace(git, input.agent.cwd)),
       section("recall", () => RECALL),
     ],
     hooks: [

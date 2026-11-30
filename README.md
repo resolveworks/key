@@ -60,9 +60,9 @@ mounts its data directory read-only at `$XDG_DATA_HOME/key`, so those queries re
 store while the host writes it: SQLite's WAL serves a reader beside the writer. That mount is for
 reading — replies and edits still go through the host.
 
-A conversation's sandbox inherits key's environment as it is. The sandbox replaces `/tmp`, the
-runtime directory, and the home directory with a tmpfs, so a path a conversation needs is a mount in
-`sandbox.json`, not a variable — an inherited variable naming a masked path names nothing.
+A conversation's sandbox inherits key's environment. Each conversation has its own `/tmp` for the
+lifetime of the host. The runtime and home directories are masked, so paths needed there must be
+mounted in `sandbox.json`. Workers write their assigned checkout; researchers read theirs.
 
 ### Host as a systemd user service
 
