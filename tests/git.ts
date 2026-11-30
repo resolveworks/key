@@ -65,12 +65,19 @@ function gitExit(exit: number): Error {
   return new Error(`fake git: exit ${exit}`, { cause: { code: exit } });
 }
 
+/** The common dir probe, the one question the sandbox and the workspace ask git. */
+const commonDirProbe = "rev-parse --path-format=absolute --git-common-dir";
+
 /** The fake git port: records every call and answers the small surface Key consumes. */
 export const fakeGit: Git = async (args, cwd) => {
   calls = [...calls, args];
   const checkout = checkouts.get(cwd);
   if (args[0] === "diff") return diff;
   if (args[0] === "for-each-ref") return refs;
+  if (args.join(" ") === commonDirProbe) {
+    if (checkout === undefined) throw gitExit(128);
+    return `${checkout.commonDir}\n`;
+  }
   if (args[0] === "symbolic-ref") {
     if (checkout === undefined) return "";
     if (checkout.head === undefined) throw gitExit(1);
@@ -79,9 +86,6 @@ export const fakeGit: Git = async (args, cwd) => {
   if (args[0] === "worktree") return "";
   throw new Error(`fake git: no answer for ${JSON.stringify(args)}`);
 };
-
-/** The common dir probe, the one question the sandbox asks git. */
-const commonDirProbe = "rev-parse --path-format=absolute --git-common-dir";
 
 /** The same git through the synchronous seam: `tests/sandbox.test.ts` puts this in `execFileSync`'s
  * place, so the sandbox's probe is answered here and never runs a process. */
