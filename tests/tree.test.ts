@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
-import { forkPoint, row, searchText, treePicker } from "../src/tree.ts";
+import { forkable, forkPoint, row, searchText, treePicker } from "../src/tree.ts";
 import { answer, call, entry, result, user } from "./harness.ts";
 
 /** All FilterList asks of the TUI: render requests that go nowhere. */
@@ -109,6 +109,24 @@ describe("forkPoint", () => {
     const ran = result(2, "bash", "3 passed");
     expect(forkPoint([said, ran], said)).toEqual({ at: 1, draft: undefined });
     expect(forkPoint([said, ran], ran)).toEqual({ at: 2, draft: undefined });
+  });
+});
+
+describe("forkable", () => {
+  it("is the entries in conversation order, whatever order they arrive in", () => {
+    const entries = [user(3, "last"), user(1, "first"), answer(2, [{ type: "text", text: "ok" }])];
+    expect(forkable(entries).map((entry) => entry.id)).toEqual([1, 2, 3]);
+  });
+
+  it("leaves system and reset out, so a trailing one is no newest fork target", () => {
+    const entries = [
+      user(1, "fix the login"),
+      answer(2, [{ type: "text", text: "done" }]),
+      entry(3, "pi.system", [{ role: "system", content: "you are key", timestamp: 0 }]),
+      entry(4, "pi.reset"),
+    ];
+    expect(forkable(entries).map((entry) => entry.id)).toEqual([1, 2]);
+    expect(forkable(entries).at(-1)?.id).toBe(2);
   });
 });
 
