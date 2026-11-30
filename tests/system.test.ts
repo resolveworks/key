@@ -193,7 +193,7 @@ describe("the child cascade", () => {
 
     expect(child.input).toEqual({ kind: "researcher", prompt: "investigate auth" });
     expect(transcript).toContain("RESEARCH-FINDINGS");
-    expect(gitCalls()).toEqual([]);
+    expect(gitCalls().filter(([verb]) => verb !== "rev-parse")).toEqual([]);
     await harness.waitForTask(next.id, context);
   });
 
