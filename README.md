@@ -56,9 +56,14 @@ guide names the SQLite tables, columns, record shapes, and fork-chain semantics,
 `sqlite3` and `jq` queries.
 
 Key mounts the bundled `recall/` directory read-only at the absolute path in the prompt. It also
-mounts its data directory read-only, as `KEY_DATA_DIR`, so those queries read the session store
-while the host writes it: SQLite's WAL serves a reader beside the writer. That mount is for reading
-— replies and edits still go through the host.
+mounts its data directory read-only at `$XDG_DATA_HOME/key`, so those queries read the session
+store while the host writes it: SQLite's WAL serves a reader beside the writer. That mount is for
+reading — replies and edits still go through the host.
+
+A conversation's sandbox inherits key's environment, and the `env` map in `sandbox.json` overrides
+it. The sandbox replaces `/tmp`, the runtime directory, and the home directory with a tmpfs, so an
+inherited variable naming a path there names nothing unless the manifest mounts that path or
+overrides the variable.
 
 ### Host as a systemd user service
 

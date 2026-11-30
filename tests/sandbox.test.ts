@@ -115,13 +115,12 @@ describe("sandboxCommand", () => {
     expect(worktree).toBeGreaterThan(previous);
     const binary = indexOf(command, "--ro-bind", daemon, daemon);
     expect(binary).toBeGreaterThan(worktree);
-    const cleared = indexOf(command, "--clearenv");
-    expect(cleared).toBeGreaterThan(binary);
-    expect(indexOf(command, "--chdir", cwd)).toBeGreaterThan(cleared);
+    expect(indexOf(command, "--clearenv")).toBe(-1);
+    expect(indexOf(command, "--chdir", cwd)).toBeGreaterThan(binary);
     expect(command.slice(-2)).toEqual(["--", daemon]);
   });
 
-  test("clears the environment and sets only the declared variables", () => {
+  test("inherits the environment and sets only the declared variables", () => {
     const config = loaded();
     const command = sandboxCommand(temp("key-sandbox-env-"), daemon, config);
     const environment = new Map<string, string>();
@@ -129,35 +128,14 @@ describe("sandboxCommand", () => {
       if (command[index] === "--setenv") environment.set(command[index + 1], command[index + 2]);
     }
 
-    expect(indexOf(command, "--clearenv")).toBeGreaterThanOrEqual(0);
-    expect(environment.get("HOME")).toBe(home);
-    expect(environment.get("TMPDIR")).toBe("/tmp");
-    expect(environment.get("XDG_RUNTIME_DIR")).toBe(runtimeDirectory);
-    expect(environment.get("KEY_DATA_DIR")).toBe(dataDir());
+    expect(indexOf(command, "--clearenv")).toBe(-1);
+    expect([...environment.keys()].sort()).toEqual(Object.keys(config.env).sort());
     for (const [name, value] of Object.entries(config.env)) {
       expect(environment.get(name)).toBe(value);
     }
-    expect([...environment.keys()].sort()).toEqual(
-      [
-        "HOME",
-        "TMPDIR",
-        "XDG_RUNTIME_DIR",
-        "KEY_DATA_DIR",
-        "LANG",
-        "PATH",
-        "SSH_AUTH_SOCK",
-        "UV_PREVIEW_FEATURES",
-        "PNPM_HOME",
-        "pnpm_config_store_dir",
-        "pnpm_config_enable_global_virtual_store",
-      ].sort(),
-    );
-    expect([...environment.keys()].filter((name) => name.startsWith("KEY_"))).toEqual([
-      "KEY_DATA_DIR",
-    ]);
   });
 
-  test("mounts the data directory read-only and names it for recall", () => {
+  test("mounts the data directory read-only for recall", () => {
     const config = loaded();
     const command = sandboxCommand(temp("key-sandbox-data-"), daemon, config);
     const data = dataDir();
@@ -168,9 +146,6 @@ describe("sandboxCommand", () => {
     // Ahead of the declared mounts, so a manifest can still take the path over.
     expect(mount).toBeLessThan(
       indexOf(command, first.readonly === true ? "--ro-bind" : "--bind", first.path, first.path),
-    );
-    expect(indexOf(command, "--setenv", "KEY_DATA_DIR", data)).toBeGreaterThan(
-      indexOf(command, "--clearenv"),
     );
   });
 
