@@ -93,67 +93,54 @@ export function dot(streaming: boolean): string {
   return streaming ? style.success("●") : style.dim("○");
 }
 
+/** A transcript's agent doc: every conversation is created in a directory. */
+type Agent = AgentState & { readonly cwd: string };
+
+/** The one state the footer draws: the place a transcript runs, and — once one is open — its
+ * view, the host's word on it, and the context its next request carries. */
+type Shown = {
+  readonly cwd: string;
+  readonly open?: { readonly view: TranscriptView; readonly stats: Stats; readonly used: number };
+};
+
 /**
- * The footer over one transcript: where it runs and what it has spent. `show` names a
- * place the next trajectory would run, `watch` the open transcript, `clear` neither — the
- * selector owns the whole screen — and `render` draws whichever.
+ * The footer over one transcript: where it runs and what it has spent. `show` names a place —
+ * with none, nothing is drawn — `watch` the open transcript, and `render` draws the one state.
  */
 export class Footer implements Component {
-  #view: TranscriptView | undefined;
-  #cwd: string | undefined;
-  #branch: string | undefined;
-  #window = 0;
-  #contextTokens = 0;
-  #model = "";
-  #thinking = "";
+  #shown: Shown | undefined;
 
   /** Nothing is cached: the stats are derived from the view the client hands in every frame. */
   invalidate(): void {}
 
-  #reset(): void {
-    this.#view = undefined;
-    this.#branch = undefined;
-    this.#window = 0;
-    this.#contextTokens = 0;
-    this.#model = "";
-    this.#thinking = "";
-  }
-
-  /** Where the next trajectory would run, and the host's word on it. */
-  show(cwd: string): void {
-    this.#reset();
-    this.#cwd = cwd;
-  }
-
-  /** No place names the list: nothing runs there and none can start, so nothing is drawn. */
-  clear(): void {
-    this.#reset();
-    this.#cwd = undefined;
+  /** Where the next trajectory would run: a place, or — with none — nothing at all. */
+  show(cwd: string | undefined): void {
+    this.#shown = cwd === undefined ? undefined : { cwd };
   }
 
   /** Draw one transcript: where it runs, what it has spent, and whether it streams. */
   watch(view: TranscriptView, stats: Stats, contextTokens: number): void {
-    const agent = view.docs["pi.agent"] as AgentState | undefined;
-    this.#view = view;
-    this.#cwd = agent?.cwd;
-    this.#branch = stats.branch;
-    this.#window = stats.contextWindow;
-    this.#contextTokens = contextTokens;
-    this.#model = agent?.model?.modelId ?? "";
-    const level = agent?.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
-    this.#thinking = level === "off" ? "thinking off" : level;
+    this.#shown = {
+      cwd: (view.docs["pi.agent"] as Agent).cwd,
+      open: { view, stats, used: contextTokens },
+    };
   }
 
   render(width: number): string[] {
-    if (this.#cwd === undefined) return [];
-    const place = `${style.dim(shortenHome(this.#cwd))}${
-      this.#branch === undefined ? "" : style.dim(` (${this.#branch})`)
+    const shown = this.#shown;
+    if (shown === undefined) return [];
+    const { open } = shown;
+    const branch = open?.stats.branch;
+    const place = `${style.dim(shortenHome(shown.cwd))}${
+      branch === undefined ? "" : style.dim(` (${branch})`)
     }`;
     const lines = [truncateToWidth(place, width, style.dim("..."))];
-    if (this.#view === undefined) return lines;
+    if (open === undefined) return lines;
 
-    const usage = totals(this.#view.docs["pi.usage"] as UsageState | undefined);
-    const rate = cacheHitRate(this.#view);
+    const { view, stats, used } = open;
+    const agent = view.docs["pi.agent"] as Agent;
+    const usage = totals(view.docs["pi.usage"] as UsageState | undefined);
+    const rate = cacheHitRate(view);
     const spent: string[] = [];
     if (usage.input) spent.push(`↑${tokens(usage.input)}`);
     if (usage.output) spent.push(`↓${tokens(usage.output)}`);
@@ -161,13 +148,14 @@ export class Footer implements Component {
     if (usage.cacheWrite) spent.push(`W${tokens(usage.cacheWrite)}`);
     if (rate !== undefined) spent.push(`CH${rate.toFixed(1)}%`);
     if (usage.cost.total) spent.push(`$${usage.cost.total.toFixed(3)}`);
-    spent.push(this.#context(this.#contextTokens));
+    spent.push(this.#context(used, stats.contextWindow));
 
-    const live = this.#view.docs["pi.live"] as LiveState | undefined;
+    const live = view.docs["pi.live"] as LiveState | undefined;
     const left = `${dot(live?.run !== undefined)} ${spent.join(" ")}`;
     const leftWidth = visibleWidth(left);
+    const level = agent.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
     const name = truncateToWidth(
-      `${this.#model}${this.#thinking === "" ? "" : ` • ${this.#thinking}`}`,
+      `${agent.model?.modelId ?? ""} • ${level === "off" ? "thinking off" : level}`,
       Math.max(0, width - leftWidth - 2),
       "",
     );
@@ -176,10 +164,10 @@ export class Footer implements Component {
   }
 
   /** `12.4%/1.0M`, red past 90% and amber past 70%. */
-  #context(used: number): string {
-    if (this.#window <= 0) return "?";
-    const percent = (used / this.#window) * 100;
-    const text = `${percent.toFixed(1)}%/${tokens(this.#window)}`;
+  #context(used: number, window: number): string {
+    if (window <= 0) return "?";
+    const percent = (used / window) * 100;
+    const text = `${percent.toFixed(1)}%/${tokens(window)}`;
     return percent > 90 ? style.error(text) : percent > 70 ? style.accent(text) : text;
   }
 }

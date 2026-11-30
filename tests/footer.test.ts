@@ -166,10 +166,10 @@ describe("footer", () => {
     expect(footer.render(80).map(stripTerminalSequences)).toEqual(["/key/repo"]);
   });
 
-  test("the selector owns the whole screen: cleared, the footer draws nothing", () => {
+  test("the selector owns the whole screen: showing no place, the footer draws nothing", () => {
     const footer = new Footer();
     footer.show("/key/repo");
-    footer.clear();
+    footer.show(undefined);
     expect(footer.render(80)).toEqual([]);
   });
 

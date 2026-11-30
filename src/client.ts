@@ -243,12 +243,12 @@ export async function open(base: string): Promise<void> {
       list.onCancel = () => swap(page.back);
       show([new Spacer(1), list]);
       tui.setFocus(list);
-      footer.clear();
+      footer.show(undefined);
     } else if (mode.kind === "overlay") {
       hidePrompt();
       show([mode.picker]);
       tui.setFocus(mode.picker);
-      footer.clear();
+      footer.show(undefined);
     } else if (mode.view.kind === "new") {
       showPrompt();
       const instruction =
@@ -256,16 +256,14 @@ export async function open(base: string): Promise<void> {
           ? "new trajectory · choose a directory with /new <path>"
           : "new trajectory · type to start";
       show([new Text(style.dim(instruction), 0, 0)]);
-      if (mode.view.cwd === undefined) footer.clear();
-      else footer.show(mode.view.cwd);
+      footer.show(mode.view.cwd);
     } else {
       const id = mode.view.id;
       showPrompt();
       if (view === undefined) {
         show([new Text(style.dim("connecting…"), 0, 0)]);
         const summary = summaries.find((candidate) => candidate.id === id);
-        if (summary?.cwd) footer.show(summary.cwd);
-        else footer.clear();
+        footer.show(summary?.cwd);
       } else {
         show(transcript(view));
         if (stats !== undefined) footer.watch(view, stats, contextTokens);
