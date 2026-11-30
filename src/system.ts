@@ -171,7 +171,9 @@ function answerOf(entry: EntryRecord | undefined): string {
   return contentText(message.content, "");
 }
 
-/** What answerOfRun and successorPrompt need of a task runtime: one commit, which hands back nothing. */
+/** What answerOfRun and successorPrompt need of a task runtime: one commit. A task commit's own
+ * result is its next state, never its change's value, so what a change reads for later is
+ * captured rather than returned. */
 type Commits = {
   commit(change: (tx: Tx) => unknown, context: Context): Promise<void>;
 };
