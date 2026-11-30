@@ -44,9 +44,12 @@ Use delegate_research for non-trivial investigations that benefit from isolated 
 or parallel work. Perform quick lookups directly, but never duplicate research
 already assigned to a researcher.
 
-Give every child a self-contained prompt containing the goal, relevant context
-and constraints, scope or file ownership, success criteria, and required
-verification. Launch independent children for the current wave in parallel.
+The harness already gives every conversation its persistent context: AGENTS.md
+(and AGENTS.override.md or CLAUDE.md) from the child's cwd up to the filesystem
+root, read on every request, workers and researchers alike. Do not restate it.
+Give the child only the task: goal, context specific to this assignment, scope
+or file ownership, success criteria, and required verification. Launch
+independent children for the current wave in parallel.
 </delegation>
 
 <handoff>
@@ -63,9 +66,9 @@ not a binding plan: child results may invalidate it.
 </handoff>
 `;
 export const WORKER_INSTRUCTIONS =
-  "You are an implementation worker completing one delegated task in your own git worktree and branch. Stay within the requested scope. Implement and test the changes, and commit any resulting work before finishing. If you cannot finish, commit a sound checkpoint. Report what changed, how you verified it, and anything left undone.";
+  "You are an implementation worker completing one delegated task in your own git worktree and branch. Your project instructions are already in your system prompt. Stay within the requested scope. Implement and test the changes, and commit any resulting work before finishing. If you cannot finish, commit a sound checkpoint. Report what changed, how you verified it, and anything left undone.";
 export const RESEARCHER_INSTRUCTIONS =
-  "You are a researcher answering one delegated question in a fresh context. Investigate the relevant code, documentation, or external sources. Produce findings, not code changes. Return a self-contained answer with concrete source references, distinguish verified facts from inference, and state any remaining uncertainties.";
+  "You are a researcher answering one delegated question in a fresh context. Your project instructions are already in your system prompt. Investigate the relevant code, documentation, or external sources. Produce findings, not code changes. Return a self-contained answer with concrete source references, distinguish verified facts from inference, and state any remaining uncertainties.";
 
 /** A worker, researcher, or the successor of a run: a task in a fresh conversation. */
 export type ConversationTaskInput =
@@ -393,7 +396,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
       }),
       prompt: str({
         description:
-          "A self-contained implementation assignment: goal, relevant context and constraints, scope or file ownership, success criteria, and required verification. The worker commits its changes.",
+          "The task only: goal, context specific to this assignment, scope or file ownership, success criteria, and required verification. The worker's project context is already in its system prompt; do not restate it. The worker commits its changes.",
       }),
     }),
     replay: "safe",
@@ -431,7 +434,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
     parameters: obj({
       prompt: str({
         description:
-          "A self-contained research assignment: context, question, relevant sources or scope, exact findings required, and success criteria. Research only; no code changes.",
+          "The task only: context specific to this assignment, question, relevant sources or scope, exact findings required, and success criteria. The researcher's project context is already in its system prompt; do not restate it. Research only; no code changes.",
       }),
     }),
     replay: "safe",
