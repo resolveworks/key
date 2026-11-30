@@ -82,28 +82,29 @@ function indexOf(command: readonly string[], ...tokens: string[]): number {
   return -1;
 }
 
-/** The writable mounts' paths, in argv order. */
+/** The writable mounts' destinations, in argv order. */
 function binds(command: readonly string[]): string[] {
-  return command.flatMap((token, index) => (token === "--bind" ? [command[index + 1]] : []));
+  return command.flatMap((token, index) => (token === "--bind" ? [command[index + 2]] : []));
 }
 
 describe("sandboxCommand", () => {
   test("binds the declared mounts in order around a private home", () => {
     const config = loaded();
     const cwd = temp("key-sandbox-order-");
-    const command = sandboxCommand(cwd, daemon, config);
+    const tmp = temp("key-sandbox-tmp-");
+    const command = sandboxCommand(cwd, daemon, config, tmp, false);
     const root = indexOf(command, "--ro-bind", "/", "/");
     const proc = indexOf(command, "--proc", "/proc");
     const dev = indexOf(command, "--dev", "/dev");
-    const tmp = indexOf(command, "--tmpfs", "/tmp");
+    const tmpMount = indexOf(command, "--bind", tmp, "/tmp");
     const runtime = indexOf(command, "--tmpfs", runtimeDirectory);
     const privateHome = indexOf(command, "--tmpfs", home);
 
     expect(root).toBeGreaterThanOrEqual(0);
     expect(proc).toBeGreaterThan(root);
     expect(dev).toBeGreaterThan(proc);
-    expect(tmp).toBeGreaterThan(dev);
-    expect(runtime).toBeGreaterThan(tmp);
+    expect(tmpMount).toBeGreaterThan(dev);
+    expect(runtime).toBeGreaterThan(tmpMount);
     expect(privateHome).toBeGreaterThan(runtime);
 
     let previous = privateHome;
@@ -123,7 +124,13 @@ describe("sandboxCommand", () => {
   });
 
   test("keeps the inherited environment: neither cleared nor overridden", () => {
-    const command = sandboxCommand(temp("key-sandbox-env-"), daemon, loaded());
+    const command = sandboxCommand(
+      temp("key-sandbox-env-"),
+      daemon,
+      loaded(),
+      temp("key-sandbox-tmp-"),
+      false,
+    );
 
     expect(command).not.toContain("--clearenv");
     expect(command).not.toContain("--setenv");
@@ -131,7 +138,13 @@ describe("sandboxCommand", () => {
 
   test("mounts the data directory read-only for recall", () => {
     const config = loaded();
-    const command = sandboxCommand(temp("key-sandbox-data-"), daemon, config);
+    const command = sandboxCommand(
+      temp("key-sandbox-data-"),
+      daemon,
+      config,
+      temp("key-sandbox-tmp-"),
+      false,
+    );
     const data = dataDir();
     const mount = indexOf(command, "--ro-bind", data, data);
     const [first] = config.mount;
@@ -144,7 +157,13 @@ describe("sandboxCommand", () => {
   });
 
   test("mounts the bundled recall guide read-only at its prompt path", () => {
-    const command = sandboxCommand(temp("key-sandbox-recall-"), daemon, { mount: [] });
+    const command = sandboxCommand(
+      temp("key-sandbox-recall-"),
+      daemon,
+      { mount: [] },
+      temp("key-sandbox-tmp-"),
+      false,
+    );
 
     expect(indexOf(command, "--ro-bind", RECALL_DIR, RECALL_DIR)).toBeGreaterThan(
       indexOf(command, "--tmpfs", home),
@@ -153,7 +172,13 @@ describe("sandboxCommand", () => {
 
   test("no writable mount of home, and every writable mount is bound at its own path", () => {
     const config = loaded();
-    const command = sandboxCommand(temp("key-sandbox-writable-"), daemon, config);
+    const command = sandboxCommand(
+      temp("key-sandbox-writable-"),
+      daemon,
+      config,
+      temp("key-sandbox-tmp-"),
+      false,
+    );
     const root = indexOf(command, "--ro-bind", "/", "/");
 
     expect(indexOf(command, "--bind", home, home)).toBe(-1);
@@ -166,32 +191,45 @@ describe("sandboxCommand", () => {
   test("binds the main repository's git dir for a linked worktree", () => {
     setGitCheckout(worktree, join(repository, ".git"), "worktree");
 
-    const command = sandboxCommand(worktree, daemon, { mount: [] });
+    const command = sandboxCommand(
+      worktree,
+      daemon,
+      { mount: [] },
+      temp("key-sandbox-tmp-"),
+      false,
+    );
 
-    expect(binds(command)).toEqual([worktree, join(repository, ".git")]);
+    expect(binds(command)).toEqual(["/tmp", worktree, join(repository, ".git")]);
   });
 
   test("binds a repository's own git dir", () => {
     setGitCheckout(repository, join(repository, ".git"), "main");
 
-    const command = sandboxCommand(repository, daemon, { mount: [] });
+    const command = sandboxCommand(
+      repository,
+      daemon,
+      { mount: [] },
+      temp("key-sandbox-tmp-"),
+      false,
+    );
 
-    expect(binds(command)).toEqual([repository, join(repository, ".git")]);
+    expect(binds(command)).toEqual(["/tmp", repository, join(repository, ".git")]);
   });
 
   test("binds no git dir when the cwd is not a repository", () => {
     const cwd = temp("key-sandbox-plain-");
 
-    expect(binds(sandboxCommand(cwd, daemon, { mount: [] }))).toEqual([cwd]);
+    expect(
+      binds(sandboxCommand(cwd, daemon, { mount: [] }, temp("key-sandbox-tmp-"), false)),
+    ).toEqual(["/tmp", cwd]);
   });
 
   test("a detached HEAD has no branch, and binds its git dir all the same", async () => {
     setGitCheckout(detached, join(detached, ".git"));
 
-    expect(binds(sandboxCommand(detached, daemon, { mount: [] }))).toEqual([
-      detached,
-      join(detached, ".git"),
-    ]);
+    expect(
+      binds(sandboxCommand(detached, daemon, { mount: [] }, temp("key-sandbox-tmp-"), false)),
+    ).toEqual(["/tmp", detached, join(detached, ".git")]);
     // Git exits 1 there with no short HEAD name: no answer, not a failure, so the branch probe
     // answers nothing rather than throwing.
     const failure: unknown = await fakeGit(
@@ -225,7 +263,7 @@ describe("sandboxEnv", () => {
       daemon,
       { mount: [] },
       withAbortSignal(controller.signal, context),
-      { open: () => ({ connection, env }) },
+      { tmp: temp("key-sandbox-tmp-"), readOnly: false, open: () => ({ connection, env }) },
     );
 
     expect(connection.closes).toBe(0);

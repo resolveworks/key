@@ -1,5 +1,7 @@
 // The host: one process owns the Session on SQLite and serves the transcripts over HTTP+SSE.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   type AuthType,
@@ -57,6 +59,7 @@ import {
   CONVERSATION_TASK,
   type ConversationTaskInput,
   keySystem,
+  RESEARCHER_INSTRUCTIONS,
 } from "./system.ts";
 import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } from "./thinking.ts";
 
@@ -131,6 +134,9 @@ export class Host {
   #watchers = new Map<number, number>();
   #login?: LoginSession;
   #options: HostOptions;
+  /** This host process's private tmp root: a conversation's `/tmp` lives below it, only as long as
+   * the host. */
+  #tmp = mkdtempSync(join(tmpdir(), "key-tmp-"));
 
   constructor(options: HostOptions) {
     this.#options = options;
@@ -306,16 +312,21 @@ export class Host {
       {
         models: this.#options.models,
         registry,
-        env: (target, context) => {
+        env: async (target, context) => {
           // A conversation without a root is a bug to surface, not to paper over.
           if (target.cwd === undefined)
             throw new Error(`conversation ${target.conversationId} has no cwd`);
+          const agent = await target.read.snapshot(AgentDoc, target.conversationId, context);
           return sandboxEnv(
             target.conversationId,
             target.cwd,
             localDaemon(),
             this.#options.manifest,
             context,
+            {
+              tmp: this.#tmp,
+              readOnly: agent?.instructions === RESEARCHER_INSTRUCTIONS,
+            },
           );
         },
         onReport: (report) => console.error("key:", report),
@@ -560,6 +571,7 @@ export class Host {
     const closed = this.#server?.close() ?? Promise.resolve();
     await this.#harness.close(context);
     await closed;
+    rmSync(this.#tmp, { recursive: true, force: true });
   }
 }
 
