@@ -1,21 +1,34 @@
 // The bwrap argv we build; enforcing it is bwrap's job.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { dataDir } from "../src/config.ts";
+import { noAnswer } from "../src/git.ts";
 import { RECALL_DIR } from "../src/recall.ts";
 import { loadSandboxManifest, sandboxCommand, sandboxEnv } from "../src/sandbox.ts";
+import { fakeGit, setGitCheckout } from "./git.ts";
+
+// The sandbox probes git synchronously, before there is a connection to ask through, so the fake
+// stands in for the child-process seam rather than the asynchronous port. The import is dynamic
+// because a mock factory is hoisted above this file's imports.
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFileSync: (await import("./git.ts")).fakeExecFileSync,
+}));
 
 const context = BACKGROUND_CONTEXT;
 const daemon = "/daemon";
 const home = homedir();
 const runtimeDirectory = join("/run/user", String(userInfo().uid));
 const store = join(home, ".local/share/pnpm");
+// The checkouts git answers for; a path outside them is a plain directory.
+const repository = "/key/sandbox/repository";
+const worktree = "/key/sandbox/worktree";
+const detached = "/key/sandbox/detached";
 const temporary: string[] = [];
 
 /** The manifest the host reads, with `~` for the loader to expand. */
@@ -77,14 +90,12 @@ function indexOf(command: readonly string[], ...tokens: string[]): number {
   return -1;
 }
 
-describe("sandboxCommand", () => {
-  // The pre-commit hook exports GIT_DIR for the repository it commits, and the probe asks git about
-  // cwd: a sandbox daemon started by hand carries no such thing.
-  beforeAll(() => {
-    for (const name of Object.keys(process.env))
-      if (name.startsWith("GIT_")) delete process.env[name];
-  });
+/** The writable mounts' paths, in argv order. */
+function binds(command: readonly string[]): string[] {
+  return command.flatMap((token, index) => (token === "--bind" ? [command[index + 1]] : []));
+}
 
+describe("sandboxCommand", () => {
   test("binds the declared mounts in order around a private home", () => {
     const config = loaded();
     const cwd = temp("key-sandbox-order-");
@@ -196,42 +207,41 @@ describe("sandboxCommand", () => {
   });
 
   test("binds the main repository's git dir for a linked worktree", () => {
-    const base = temp("key-sandbox-git-");
-    const repository = join(base, "repository");
-    const worktree = join(base, "worktree");
-    mkdirSync(repository);
-    const env = { ...process.env };
-    for (const name of Object.keys(env)) if (name.startsWith("GIT_")) delete env[name];
-    const git = (args: readonly string[], cwd: string) =>
-      execFileSync("git", args, {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    git(["init", "--quiet"], repository);
-    git(["config", "user.email", "sandbox@example.com"], repository);
-    git(["config", "user.name", "Sandbox"], repository);
-    writeFileSync(join(repository, "first"), "first\n");
-    git(["add", "first"], repository);
-    git(["commit", "--quiet", "--no-gpg-sign", "-m", "first"], repository);
-    git(["worktree", "add", "--quiet", "-b", "sandbox", worktree, "HEAD"], repository);
+    setGitCheckout(worktree, join(repository, ".git"), "worktree");
 
     const command = sandboxCommand(worktree, daemon, { mount: [], env: {} });
-    const gitDir = join(repository, ".git");
 
-    expect(indexOf(command, "--bind", worktree, worktree)).toBeGreaterThanOrEqual(0);
-    expect(indexOf(command, "--bind", gitDir, gitDir)).toBeGreaterThanOrEqual(0);
+    expect(binds(command)).toEqual([worktree, join(repository, ".git")]);
+  });
+
+  test("binds a repository's own git dir", () => {
+    setGitCheckout(repository, join(repository, ".git"), "main");
+
+    const command = sandboxCommand(repository, daemon, { mount: [], env: {} });
+
+    expect(binds(command)).toEqual([repository, join(repository, ".git")]);
   });
 
   test("binds no git dir when the cwd is not a repository", () => {
     const cwd = temp("key-sandbox-plain-");
-    const command = sandboxCommand(cwd, daemon, { mount: [], env: {} });
-    const binds = command.flatMap((token, index) =>
-      token === "--bind" ? [command[index + 1]] : [],
-    );
 
-    expect(binds).toEqual([cwd]);
+    expect(binds(sandboxCommand(cwd, daemon, { mount: [], env: {} }))).toEqual([cwd]);
+  });
+
+  test("a detached HEAD has no branch, and binds its git dir all the same", async () => {
+    setGitCheckout(detached, join(detached, ".git"));
+
+    expect(binds(sandboxCommand(detached, daemon, { mount: [], env: {} }))).toEqual([
+      detached,
+      join(detached, ".git"),
+    ]);
+    // Git exits 1 there with no short HEAD name: no answer, not a failure, so the branch probe
+    // answers nothing rather than throwing.
+    const failure: unknown = await fakeGit(
+      ["symbolic-ref", "--quiet", "--short", "HEAD"],
+      detached,
+    ).catch((error: unknown) => error);
+    expect(noAnswer(failure)).toBe(true);
   });
 });
 

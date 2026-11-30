@@ -19,3 +19,30 @@ export const git: Git = async (args, cwd) => {
     );
   }
 };
+
+/** Whether git exited without an answer rather than failing: 1 is a probe that has no short name
+ * for HEAD — a detached HEAD — and 128 is "not a repository". A missing binary, a permission
+ * problem or a corrupt repository is neither, so those stay errors. This is git's whole "no answer"
+ * vocabulary, in one place, for the port above and the sandbox's synchronous probe alike. */
+export function noAnswer(error: unknown): boolean {
+  const exit = exitOf(error);
+  return exit === 1 || exit === 128;
+}
+
+/** Ask the port a question git may have no answer to, and answer `undefined` where `noAnswer` says
+ * it has none: a directory outside any repository, a detached HEAD. */
+export async function answer(args: readonly string[], cwd: string): Promise<string | undefined> {
+  try {
+    return await git(args, cwd);
+  } catch (error) {
+    if (noAnswer(error)) return undefined;
+    throw error;
+  }
+}
+
+/** Git's exit code, whichever seam raised the error: `execFile` reports it as `code`, which `git`
+ * above keeps as the `cause` of what it rethrows, and `execFileSync` reports it as `status`. */
+function exitOf(error: unknown): unknown {
+  const failed = error as { code?: unknown; status?: unknown; cause?: { code?: unknown } };
+  return failed.code ?? failed.status ?? failed.cause?.code;
+}
