@@ -15,7 +15,6 @@ import {
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import {
-  type AutocompleteSuggestions,
   type Component,
   Container,
   Editor,
@@ -32,7 +31,8 @@ import {
   TUI_KEYBINDINGS,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { hc } from "hono/client";
+import { type ClientResponse, hc } from "hono/client";
+import type { ResponseFormat } from "hono/types";
 import { EventSource } from "undici";
 import type { api } from "./api.ts";
 import type { Target } from "./defaults.ts";
@@ -42,13 +42,11 @@ import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
-import type { ModelDefaults, ModelInfo } from "./models.ts";
 import { provider } from "./prompt.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
-import type { ThinkingDefaults } from "./thinking.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
-import { forkPoint, treePicker } from "./tree.ts";
+import { forkable, forkPoint, treePicker } from "./tree.ts";
 
 const RECONNECT_MS = 250;
 /** Where a client restart picks up: the transcript that was open, if any. */
@@ -132,18 +130,14 @@ export async function open(base: string): Promise<void> {
   const prompt = new Editor(tui, { borderColor: style.borderMuted, selectList: selectTheme });
   // Completions run on the host's filesystem, not this one; a superseded request is aborted, and
   // the editor wants no answer rather than a crash.
-  const complete = async (
-    text: string,
-    force: boolean,
-    signal: AbortSignal,
-  ): Promise<AutocompleteSuggestions | null> => {
+  const complete = async (text: string, force: boolean, signal: AbortSignal) => {
     const cwd = leaving();
     if (cwd === undefined) return null;
     try {
-      const body = await call(() =>
+      const response = await call(() =>
         client.api.complete.$post({ json: { cwd, text, force } }, { init: { signal } }),
       );
-      return JSON.parse(body) as AutocompleteSuggestions | null;
+      return await response.json();
     } catch (error) {
       if (signal.aborted) return null;
       throw error;
@@ -187,7 +181,7 @@ export async function open(base: string): Promise<void> {
     contextTokens = 0;
     if (id === undefined) return;
     const current = new ConversationTranscript(async (query, limit) => {
-      const body = await call(() =>
+      const response = await call(() =>
         client.api.conversations[":id"].entries.$get({
           param: { id: String(id) },
           query: {
@@ -198,7 +192,9 @@ export async function open(base: string): Promise<void> {
           },
         }),
       );
-      return JSON.parse(body) as Page<EntryRecord, Cursor>;
+      // Hono's `JSONParsed` flattens the page's recursive `JsonValue` and its discriminated message
+      // union, so what it infers is not the host's `Page`: this one answer the client names itself.
+      return (await response.json()) as Page<EntryRecord, Cursor>;
     });
     history = current;
     const url = client.api.conversations[":id"].$url({ param: { id: String(id) } });
@@ -311,11 +307,8 @@ export async function open(base: string): Promise<void> {
    * set both; escape returns to `back`. */
   const showModels = async (target: Target, back: View): Promise<void> => {
     await overlay(back, async () => {
-      const body = await call(() => client.api.models.$get());
-      const { models, defaults } = JSON.parse(body) as {
-        readonly models: readonly ModelInfo[];
-        readonly defaults: ModelDefaults;
-      };
+      const response = await call(() => client.api.models.$get());
+      const { models, defaults } = await response.json();
       const picker = new ModelPicker(
         tui,
         models,
@@ -343,8 +336,8 @@ export async function open(base: string): Promise<void> {
    * can set both; escape returns to `back`. */
   const showThinking = async (target: Target, back: View): Promise<void> => {
     await overlay(back, async () => {
-      const body = await call(() => client.api.thinking.$get());
-      const { defaults } = JSON.parse(body) as { readonly defaults: ThinkingDefaults };
+      const response = await call(() => client.api.thinking.$get());
+      const { defaults } = await response.json();
       const picker = new ThinkingPicker(
         tui,
         defaults,
@@ -378,7 +371,7 @@ export async function open(base: string): Promise<void> {
       return;
     }
     const source = back.id;
-    const newest = entries.at(-1)?.id;
+    const newest = forkable(entries).at(-1)?.id;
     const picker = treePicker(
       tui,
       entries,
@@ -403,8 +396,8 @@ export async function open(base: string): Promise<void> {
 
   const showLogin = async (back: View): Promise<void> =>
     overlay(back, async () => {
-      const body = await call(() => client.api.providers.$get());
-      const providers = JSON.parse(body) as readonly ProviderInfo[];
+      const response = await call(() => client.api.providers.$get());
+      const providers = await response.json();
       return new LoginPicker(
         tui,
         providers,
@@ -494,8 +487,8 @@ export async function open(base: string): Promise<void> {
         );
       } else {
         const cwd = freshCwd(undefined, from.cwd);
-        const body = await call(() => client.api.run.$post({ json: { prompt: value, cwd } }));
-        opened = (JSON.parse(body) as { conversation: number }).conversation;
+        const response = await call(() => client.api.run.$post({ json: { prompt: value, cwd } }));
+        opened = (await response.json()).conversation;
       }
       // Spent in the editor too, but only when it still shows the view that sent.
       if (nameOf(place()) === nameOf(from)) spend();
@@ -521,13 +514,13 @@ export async function open(base: string): Promise<void> {
     draft: string | undefined,
   ): Promise<void> => {
     try {
-      const body = await call(() =>
+      const response = await call(() =>
         client.api.conversations[":id"].fork.$post({
           param: { id: String(source) },
           json: at === undefined ? {} : { at: Number(at) },
         }),
       );
-      const { conversation } = JSON.parse(body) as { conversation: number };
+      const { conversation } = await response.json();
       // Seeded before the swap: it lends the entering view its draft, which is the composer's text.
       if (draft !== undefined) drafts.set(nameOf({ kind: "transcript", id: conversation }), draft);
       swap({ kind: "transcript", id: conversation });
@@ -549,8 +542,8 @@ export async function open(base: string): Promise<void> {
     try {
       const cwd = leaving();
       const path = freshCwd(named, cwd);
-      const body = await call(() => client.api.cwd.$post({ json: { path, cwd } }));
-      composer = { kind: "new", cwd: (JSON.parse(body) as { cwd: string }).cwd };
+      const response = await call(() => client.api.cwd.$post({ json: { path, cwd } }));
+      composer = { kind: "new", cwd: (await response.json()).cwd };
       spend();
       swap(composer);
     } catch (error) {
@@ -680,9 +673,10 @@ export async function open(base: string): Promise<void> {
   // resolves first replaces the composer object and wins over this slower answer.
   const initial = composer;
   void call(() => client.api.cwd.$post({ json: { path: process.cwd() } }))
-    .then((body) => {
+    .then(async (response) => {
+      const { cwd } = await response.json();
       if (composer !== initial) return;
-      composer = { kind: "new", cwd: (JSON.parse(body) as { cwd: string }).cwd };
+      composer = { kind: "new", cwd };
       if (place() !== initial) return;
       mode = mode.kind === "view" ? { ...mode, view: composer } : { ...mode, back: composer };
       render();
@@ -835,16 +829,17 @@ function follow<T>(url: URL, onFrame: (frame: T) => void): () => void {
   };
 }
 
-/** Run one client call, retrying only a restarting one. */
-async function call(
-  request: () => Promise<{ ok: boolean; status: number; text(): Promise<string> }>,
-): Promise<string> {
+/** Run one client call, retrying only a restarting one, and hand back the answer itself: the RPC
+ * client already knows its shape, so a call site reads it as `.json()` rather than re-declaring it. */
+async function call<O, S extends number, F extends ResponseFormat>(
+  request: () => Promise<ClientResponse<O, S, F>>,
+): Promise<ClientResponse<O, S, F>> {
   for (;;) {
     try {
       const response = await request();
       if (!response.ok)
         throw new Error(`host returned ${response.status}: ${await response.text()}`);
-      return await response.text();
+      return response;
     } catch (error) {
       // A restarting host refuses the connection; anything else is a real failure.
       if (!(error instanceof TypeError)) throw error;

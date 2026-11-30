@@ -89,6 +89,14 @@ export function forkPoint(
   return { at: entries[at - 1]?.id, draft: textOf(entry) };
 }
 
+/** The entries a fork can land on, oldest first: a system or reset entry is never a fork target,
+ * and entry ids rise with the conversation, so ascending by id is conversation order. */
+export function forkable(entries: readonly EntryRecord[]): EntryRecord[] {
+  return entries
+    .filter((entry) => entry.kind !== "pi.system" && entry.kind !== "pi.reset")
+    .sort((a, b) => a.id - b.id);
+}
+
 /** The `/tree` overlay: the conversation's entries in conversation order, the newest selected. A
  * system or reset entry is never a fork target, so it does not list. */
 export function treePicker(
@@ -108,11 +116,9 @@ export function treePicker(
     onSelect,
     onCancel,
   });
-  // Entry ids rise with the conversation, so ascending is conversation order and the last entry is
-  // where the conversation stands: the list opens there, its window scrolled up to it.
-  const ordered = entries
-    .filter((entry) => entry.kind !== "pi.system" && entry.kind !== "pi.reset")
-    .sort((a, b) => a.id - b.id);
+  // The last forkable entry is where the conversation stands: the list opens there, its window
+  // scrolled up to it.
+  const ordered = forkable(entries);
   const newest = ordered.at(-1);
   list.select(newest === undefined ? undefined : keyOf(newest));
   list.rebuild(ordered);
