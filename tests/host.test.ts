@@ -3,38 +3,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   contentText,
-  createModels,
   type FauxResponseStep,
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import type { AgentState, ConversationView, EntryRecord } from "@earendil-works/pi-durable";
-import { MemoryStorage } from "@earendil-works/pi-durable";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { Agents } from "../src/agents.ts";
 import type { api } from "../src/api.ts";
 import { dataDir } from "../src/config.ts";
 import type { Stats } from "../src/footer.ts";
-import { Host, type Summary } from "../src/host.ts";
+import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
-import { CONVERSATION_INSTRUCTIONS, keySystem } from "../src/system.ts";
-import { fakeGit } from "./git.ts";
-import { requestText, route } from "./harness.ts";
-
-/** In-memory storage a second Host can open again: the records outlive the Session that wrote them. */
-class ReopenableStorage extends MemoryStorage {
-  reopen(): this {
-    (this as unknown as { closed: boolean }).closed = false;
-    return this;
-  }
-}
-
-/** A host's sandbox: these tests never run the daemon, so it declares nothing. */
-const sandbox = { mount: [], env: {} };
+import { CONVERSATION_INSTRUCTIONS } from "../src/system.ts";
+import {
+  hostSetup,
+  openHost,
+  ReopenableStorage,
+  requestText,
+  route,
+  turn,
+  unanswered,
+} from "./harness.ts";
 
 /** One transcript frame: the conversation's view, and what its footer needs beyond it. */
 type Transcript = {
@@ -110,26 +101,7 @@ describe("host", () => {
         { id: "deepseek-plain", reasoning: false },
       ],
     });
-    const models = createModels();
-    models.setProvider(faux.provider);
-    models.setProvider(groqProvider());
-    host = new Host({
-      models,
-      storage: new MemoryStorage(),
-      extensions: [CodingTools, keySystem(fakeGit), Agents],
-      port: 0,
-      hostname: "127.0.0.1",
-      manifest: sandbox,
-    });
-    await host.open();
-    await host.setModelDefault("conversation", {
-      provider: "deepseek",
-      modelId: "deepseek-flash",
-    });
-    await host.setModelDefault("child", {
-      provider: "deepseek",
-      modelId: "deepseek-flash",
-    });
+    host = await openHost(hostSetup(faux));
     host.resume();
     // In-process: `app.request()` answers without a port, exactly as `hono request` drives it.
     app = host.app;
@@ -325,17 +297,7 @@ describe("host", () => {
   });
 
   test("without a conversation default a run fails loudly instead of falling back", async () => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const local = new Host({
-      models,
-      storage: new MemoryStorage(),
-      extensions: [CodingTools, keySystem(fakeGit), Agents],
-      port: 0,
-      hostname: "127.0.0.1",
-      manifest: sandbox,
-    });
-    await local.open();
+    const local = await openHost(hostSetup(faux), { defaults: false });
     const settings = (await (await local.app.request("/api/models")).json()) as {
       readonly defaults: unknown;
     };
@@ -385,7 +347,7 @@ describe("host", () => {
   });
 
   test("an interrupted conversation stops streaming: the green dot says it", async () => {
-    const hung = stuck();
+    const hung = unanswered();
     faux.setResponses([hung.step]);
 
     const list = await openList();
@@ -405,38 +367,18 @@ describe("host", () => {
     // One storage across two hosts: the opening transcript entry names the cascade after restart.
     // Closing a Session closes its storage, so the second opening reopens the same in-memory one.
     const storage = new ReopenableStorage();
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const open = async () => {
-      const reopened = new Host({
-        models,
-        storage,
-        extensions: [CodingTools, keySystem(fakeGit), Agents],
-        port: 0,
-        hostname: "127.0.0.1",
-        manifest: sandbox,
-      });
-      await reopened.open();
-      await reopened.setModelDefault("conversation", {
-        provider: "deepseek",
-        modelId: "deepseek-flash",
-      });
-      await reopened.setModelDefault("child", {
-        provider: "deepseek",
-        modelId: "deepseek-flash",
-      });
-      reopened.resume();
-      return reopened;
-    };
+    const setup = hostSetup(faux, storage);
 
     faux.setResponses([fauxAssistantMessage("hello")]);
-    const first = await open();
+    const first = await openHost(setup);
+    first.resume();
     const id = await first.run(cwd, "say hello");
     await settled(first, id);
     await first.close();
     storage.reopen();
 
-    const second = await open();
+    const second = await openHost(setup);
+    second.resume();
     expect(second.summaries).toEqual([
       {
         id,
@@ -460,35 +402,19 @@ describe("host", () => {
     // publishes at open must say streaming and not flag, which takes the graph the watch
     // recovered, not the empty one the field starts as.
     const storage = new ReopenableStorage();
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const open = async () => {
-      const reopened = new Host({
-        models,
-        storage,
-        extensions: [CodingTools, keySystem(fakeGit), Agents],
-        port: 0,
-        hostname: "127.0.0.1",
-        manifest: sandbox,
-      });
-      await reopened.open();
-      await reopened.setModelDefault("conversation", {
-        provider: "deepseek",
-        modelId: "deepseek-flash",
-      });
-      return reopened;
-    };
+    const setup = hostSetup(faux, storage);
 
-    const hung = stuck();
+    const hung = unanswered();
     faux.setResponses([hung.step]);
-    const first = await open();
-    const id = await first.run(cwd, "say hello");
+    const first = await openHost(setup);
     first.resume();
+    const id = await first.run(cwd, "say hello");
     await hung.reached;
     await first.close();
     storage.reopen();
 
-    const second = await open();
+    // The reopened host is not resumed: the list it publishes at open is the one under test.
+    const second = await openHost(setup);
     expect(second.summaries).toEqual([
       {
         id,
@@ -1129,19 +1055,6 @@ describe("host", () => {
     }
   }
 
-  /** One answer: the children it calls, then the text its turn ends with. */
-  function turn(text: string, children: readonly string[] = []) {
-    return fauxAssistantMessage(
-      [
-        ...children.map((name) =>
-          fauxToolCall("delegate_implementation", { name, prompt: `task for ${name}` }),
-        ),
-        fauxText(text),
-      ],
-      { stopReason: children.length === 0 ? "stop" : "toolUse" },
-    );
-  }
-
   /** A held answer: some task asks for it (`asked`, so the test knows the queue slot is taken),
    * then waits for its release. */
   function held(text: string): {
@@ -1159,19 +1072,5 @@ describe("host", () => {
       return fauxAssistantMessage(text);
     };
     return { step, asked: arrived, release };
-  }
-
-  /** A faux response that never answers: the run stays mid-generation until its request is aborted. */
-  function stuck(): { readonly step: FauxResponseStep; readonly reached: Promise<void> } {
-    let reached!: () => void;
-    const arrived = new Promise<void>((resolve) => (reached = resolve));
-    const step: FauxResponseStep = (_context, options) =>
-      new Promise((_resolve, reject) => {
-        reached();
-        const signal = options?.signal;
-        if (signal === undefined) throw new Error("faux: the request has no abort signal");
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    return { step, reached: arrived };
   }
 });

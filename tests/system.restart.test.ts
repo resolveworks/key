@@ -3,35 +3,24 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import {
-  type ConversationId,
-  type Harness,
-  MemoryStorage,
-  type SubmissionId,
-} from "@earendil-works/pi-durable";
+import type { Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeEnv, REPO } from "./git.ts";
+import { FakeEnv } from "./git.ts";
 import {
   cascade,
   conversationOf,
   entries,
+  type KeySetup,
   keySetup,
-  MODEL,
   openKey,
+  ReopenableStorage,
   requestText,
   route,
+  run,
   unanswered,
 } from "./harness.ts";
 
 const context = BACKGROUND_CONTEXT;
-
-/** In-memory storage a second Harness can open again: the records outlive the Session that wrote them. */
-class ReopenableStorage extends MemoryStorage {
-  reopen(): this {
-    (this as unknown as { closed: boolean }).closed = false;
-    return this;
-  }
-}
 
 const opened: Harness[] = [];
 
@@ -43,7 +32,7 @@ afterEach(async () => {
 async function restart(
   storage: ReopenableStorage,
   harness: Harness,
-  setup: ReturnType<typeof keySetup>,
+  setup: KeySetup,
   env: FakeEnv,
 ) {
   await harness.close(context);
@@ -59,19 +48,6 @@ const nameOf = (record: { readonly input: unknown }) => {
 const isSuccessor = (record: { readonly input: unknown }) =>
   (record.input as { readonly kind?: string }).kind === "successor";
 
-/** Start one prompt directly in an ownerless conversation. */
-async function run(
-  harness: Harness,
-  prompt: string,
-): Promise<{ readonly submission: SubmissionId; readonly conversation: ConversationId }> {
-  const conversation = await harness.createConversation(
-    { ownership: { kind: "ownerless" }, agent: { model: MODEL, cwd: REPO } },
-    context,
-  );
-  const submission = await conversation.submit({ type: "input", content: prompt }, context);
-  return { submission: submission.id, conversation: conversation.id };
-}
-
 describe("restart", () => {
   it("a direct submission resumes in the same conversation", async () => {
     const setup = keySetup();
@@ -82,7 +58,6 @@ describe("restart", () => {
     const busy = unanswered();
     setup.faux.setResponses([busy.step]);
     const { submission, conversation } = await run(first, "write the report");
-    first.resume();
     await busy.reached;
     expect((await entries(first, conversation)).map((entry) => entry.kind)).toEqual([
       "pi.user",
@@ -97,8 +72,8 @@ describe("restart", () => {
     opened.push(second);
     setup.faux.setResponses([fauxAssistantMessage("the report")]);
     second.resume();
-    const resumed = await second.submission(submission, context);
-    if (resumed === undefined) throw new Error(`no submission #${submission}`);
+    const resumed = await second.submission(submission.id, context);
+    if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
     expect((await resumed.wait(context)).status).toBe("done");
     const after = await second.commit(
       async (tx) => (await tx.scanConversations({}, 100)).items,
@@ -145,9 +120,8 @@ describe("restart", () => {
       answering,
     ]);
     const { submission } = await run(first, "split the work");
-    first.resume();
-    const initial = await first.submission(submission, context);
-    if (initial === undefined) throw new Error(`no submission #${submission}`);
+    const initial = await first.submission(submission.id, context);
+    if (initial === undefined) throw new Error(`no submission #${submission.id}`);
     expect((await initial.wait(context)).status).toBe("done");
     const minted = await vi.waitFor(async () => {
       const records = await cascade(first);

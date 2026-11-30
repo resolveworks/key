@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxProviderHandle, FauxResponseStep } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import {
   type ConversationId,
   type Harness,
@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workerBranch } from "../src/worker.ts";
-import { gitCalls, REPO, resetGit, setGitDiff } from "./git.ts";
+import { gitCalls, resetGit, setGitDiff } from "./git.ts";
 import {
   type ConversationTaskRecord,
   cascade,
@@ -17,10 +17,11 @@ import {
   entries,
   interrupt,
   keySetup,
-  MODEL,
   openKey,
   requestText,
   route,
+  run,
+  turn,
   unanswered,
 } from "./harness.ts";
 
@@ -39,19 +40,6 @@ async function fresh(): Promise<{ readonly faux: FauxProviderHandle; readonly ha
   const harness = await openKey(new MemoryStorage(), setup);
   opened = harness;
   return { faux: setup.faux, harness };
-}
-
-/** One answer: the children it calls, then the text its turn ends with. */
-function turn(text: string, children: readonly string[] = []) {
-  return fauxAssistantMessage(
-    [
-      ...children.map((name) =>
-        fauxToolCall("delegate_implementation", { name, prompt: `task for ${name}` }),
-      ),
-      fauxText(text),
-    ],
-    { stopReason: children.length === 0 ? "stop" : "toolUse" },
-  );
 }
 
 const children = (records: readonly ConversationTaskRecord[]) =>
@@ -75,28 +63,11 @@ function successor(
   });
 }
 
-async function conversation(harness: Harness) {
-  return harness.createConversation(
-    { ownership: { kind: "ownerless" }, agent: { model: MODEL, cwd: REPO } },
-    context,
-  );
-}
-
-/** Start a prompt directly in a new ownerless conversation. */
-async function run(harness: Harness, prompt: string): Promise<ConversationId> {
-  const handle = await conversation(harness);
-  await handle.submit({ type: "input", content: prompt }, context);
-  harness.resume();
-  return handle.id;
-}
-
 /** Start a prompt and wait for its own answer, not for background cascade work. */
 async function started(harness: Harness, prompt: string): Promise<ConversationId> {
-  const handle = await conversation(harness);
-  const submission = await handle.submit({ type: "input", content: prompt }, context);
-  harness.resume();
+  const { submission, conversation } = await run(harness, prompt);
   expect((await submission.wait(context)).status).toBe("done");
-  return handle.id;
+  return conversation;
 }
 
 /** Wait until an answered run has created its successor. */
@@ -331,7 +302,7 @@ describe("an interruption", () => {
     const answer = route(stuck.step, { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
 
-    const kickoff = await run(harness, "kick off");
+    const { conversation: kickoff } = await run(harness, "kick off");
     await stuck.reached;
     const child = children(await cascade(harness))[0];
     expect(child.input).toEqual({ kind: "worker", name: "a", prompt: "task for a" });
@@ -378,7 +349,7 @@ describe("an interruption", () => {
     const firstAnswer = route(stuck.step, { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), firstAnswer, firstAnswer]);
 
-    const kickoff = await run(harness, "kick off");
+    const { conversation: kickoff } = await run(harness, "kick off");
     await stuck.reached;
     const handle = await harness.conversation(kickoff, context);
     if (handle === undefined) throw new Error(`no conversation #${kickoff}`);

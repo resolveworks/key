@@ -2,87 +2,22 @@
 // lines back with color stripped, so a rule is pinned as text rather than as ANSI — but the diff's
 // rule is the painting itself, so that one case reads its lines whole.
 
-import type { AssistantMessage, JsonObject, Message, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import type { EntryRecord, LiveState, TranscriptView } from "@earendil-works/pi-durable";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { diff } from "../src/theme.ts";
 import { transcript } from "../src/trajectory.ts";
+import { answer, call, entry, result, usage, user } from "./harness.ts";
 
 const WIDTH = 80;
 
 function view(entries: readonly EntryRecord[], live?: LiveState): TranscriptView {
   return {
     conversation: {} as TranscriptView["conversation"],
-    items: entries.map((entry) => ({ kind: "entry", entry })),
+    items: entries.map((item) => ({ kind: "entry", entry: item })),
     docs: live ? { "pi.live": live } : {},
   };
-}
-
-let nextId = 0;
-
-function entry(kind: string, model?: readonly Message[]): EntryRecord {
-  nextId += 1;
-  return {
-    id: nextId as EntryRecord["id"],
-    conversationId: 1 as EntryRecord["conversationId"],
-    kind,
-    model,
-  };
-}
-
-function user(text: string): EntryRecord {
-  return entry("pi.user", [{ role: "user", content: text, timestamp: 0 }]);
-}
-
-const usage: Usage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
-
-function answer(
-  content: AssistantMessage["content"],
-  stopReason: AssistantMessage["stopReason"] = "stop",
-) {
-  return entry("pi.assistant", [
-    {
-      role: "assistant",
-      content,
-      api: "openai-completions",
-      provider: "openai",
-      model: "gpt",
-      usage,
-      stopReason,
-      timestamp: 0,
-    },
-  ]);
-}
-
-function call(id: string, name: string, args: JsonObject): EntryRecord {
-  return answer([{ type: "toolCall", id, name, arguments: args }], "toolUse");
-}
-
-function result(
-  id: string,
-  name: string,
-  text: string,
-  options: { readonly details?: JsonObject; readonly isError?: boolean } = {},
-): EntryRecord {
-  return entry("pi.tool-result", [
-    {
-      role: "toolResult",
-      toolCallId: id,
-      toolName: name,
-      content: [{ type: "text", text }],
-      isError: options.isError ?? false,
-      timestamp: 0,
-      ...(options.details === undefined ? {} : { details: options.details }),
-    },
-  ]);
 }
 
 /** Every line the reader sees, each with its trailing padding removed. */
@@ -98,14 +33,14 @@ function text(conversation: TranscriptView): string {
 
 describe("transcript", () => {
   it("a user message renders as a box with its text", () => {
-    const rows = lines(view([user("fix the failing test")]));
+    const rows = lines(view([user(1, "fix the failing test")]));
     expect(rows.some((row) => row.includes("fix the failing test"))).toBe(true);
   });
 
   it("assistant text renders as markdown and thinking renders above it", () => {
     const rendered = text(
       view([
-        answer([
+        answer(1, [
           { type: "thinking", thinking: "The test is flaky." },
           { type: "text", text: "The **fix** is to await the promise." },
         ]),
@@ -119,10 +54,7 @@ describe("transcript", () => {
 
   it("a settled tool call shows its title and hides all but the last lines", () => {
     const rows = lines(
-      view([
-        call("c1", "bash", { command: "pnpm test" }),
-        result("c1", "bash", "1\n2\n3\n4\n5\n6\n7"),
-      ]),
+      view([call(1, "bash", { command: "pnpm test" }), result(2, "bash", "1\n2\n3\n4\n5\n6\n7")]),
     ).map((row) => row.trim());
     expect(rows).toContain("bash pnpm test");
     expect(rows).toContain("... (2 earlier lines)");
@@ -135,7 +67,7 @@ describe("transcript", () => {
 
   it("a tool call is titled by its identifying argument", () => {
     const titled = (args: JsonObject): string =>
-      text(view([call("c1", "tool", args), result("c1", "tool", "ok")]));
+      text(view([call(1, "tool", args), result(2, "tool", "ok")]));
     expect(titled({ command: "ls -la", path: "/tmp", pattern: "x" })).toContain("tool ls -la");
     expect(titled({ path: "/tmp", pattern: "x", query: "fallback" })).toContain("tool /tmp");
     expect(titled({ pattern: "TODO", query: "fallback" })).toContain("tool TODO");
@@ -145,8 +77,8 @@ describe("transcript", () => {
   it("an edit renders its diff, each line painted by what it does", () => {
     const rows = transcript(
       view([
-        call("c1", "edit", { path: "src/a.ts" }),
-        result("c1", "edit", "ok", {
+        call(1, "edit", { path: "src/a.ts" }),
+        result(2, "edit", "ok", {
           details: { diff: " 1 const a = 1;\n-2 const b = 2;\n+2 const b = 3;" },
         }),
       ]),
@@ -160,7 +92,7 @@ describe("transcript", () => {
 
   it("a call with no result yet keeps its running box, with the command it runs", () => {
     const running = text(
-      view([call("c1", "bash", { command: "pnpm test" })], {
+      view([call(1, "bash", { command: "pnpm test" })], {
         generation: { attempt: 1 },
       }),
     );
@@ -169,7 +101,7 @@ describe("transcript", () => {
   });
 
   it("thinking still being written shows while the generation runs", () => {
-    const live = view([user("fix it")], {
+    const live = view([user(1, "fix it")], {
       generation: {
         attempt: 1,
         message: {
@@ -191,7 +123,7 @@ describe("transcript", () => {
 
   it("a call whose result landed shows its title once, with the output beneath", () => {
     const rows = lines(
-      view([call("c1", "bash", { command: "pnpm test" }), result("c1", "bash", "ok")]),
+      view([call(1, "bash", { command: "pnpm test" }), result(2, "bash", "ok")]),
     ).map((row) => row.trim());
     expect(rows.filter((row) => row === "bash pnpm test")).toHaveLength(1);
     expect(rows).toContain("ok");
@@ -199,11 +131,11 @@ describe("transcript", () => {
 
   it("a failed, aborted, or truncated answer says so", () => {
     const failure = (stopReason: AssistantMessage["stopReason"]): string =>
-      text(view([answer([{ type: "text", text: "partial answer" }], stopReason)]));
+      text(view([answer(1, [{ type: "text", text: "partial answer" }], { stopReason })]));
     expect(failure("error")).toContain("Error: Unknown error");
     expect(failure("aborted")).toContain("Operation aborted");
     // An abort lands before the model says anything more often than after: the line needs no content.
-    expect(text(view([answer([], "aborted")]))).toContain("Operation aborted");
+    expect(text(view([answer(1, [], { stopReason: "aborted" })]))).toContain("Operation aborted");
     expect(failure("length")).toContain("Response was truncated before completion.");
     expect(failure("stop")).not.toContain("Error");
     expect(failure("toolUse")).not.toMatch(/aborted|truncated|Error/);
@@ -214,11 +146,11 @@ describe("transcript", () => {
   });
 
   it("a transcript ends with a blank line, never flush against the prompt", () => {
-    expect(lines(view([user("hello")])).at(-1)).toBe("");
+    expect(lines(view([user(1, "hello")])).at(-1)).toBe("");
   });
 
   it("a reset and a compaction each render a note", () => {
-    expect(text(view([entry("pi.reset")]))).toContain("context reset");
-    expect(text(view([entry("pi.compaction")]))).toContain("compacted");
+    expect(text(view([entry(1, "pi.reset")]))).toContain("context reset");
+    expect(text(view([entry(1, "pi.compaction")]))).toContain("compacted");
   });
 });
