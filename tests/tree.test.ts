@@ -3,67 +3,14 @@
 // leaving, a query narrowing.
 
 import { homedir } from "node:os";
-import type { AssistantMessage, JsonObject, Message, Usage } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { forkPoint, row, searchText, treePicker } from "../src/tree.ts";
+import { answer, call, entry, result, user } from "./harness.ts";
 
 /** All FilterList asks of the TUI: render requests that go nowhere. */
 const tui = { terminal: { rows: 24 }, requestRender: () => undefined } as unknown as TUI;
-
-function entry(id: number, kind: string, model?: readonly Message[]): EntryRecord {
-  return {
-    id: id as EntryRecord["id"],
-    conversationId: 1 as EntryRecord["conversationId"],
-    kind,
-    model,
-  };
-}
-
-const user = (id: number, text: string): EntryRecord =>
-  entry(id, "pi.user", [{ role: "user", content: text, timestamp: 0 }]);
-
-const usage: Usage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
-
-function answer(id: number, content: AssistantMessage["content"], model = "faux-1"): EntryRecord {
-  return entry(id, "pi.assistant", [
-    {
-      role: "assistant",
-      content,
-      api: "openai-completions",
-      provider: "faux",
-      model,
-      usage,
-      stopReason: "stop",
-      timestamp: 0,
-    },
-  ]);
-}
-
-function call(id: number, name: string, args: JsonObject): EntryRecord {
-  return answer(id, [{ type: "toolCall", id: "c1", name, arguments: args }]);
-}
-
-function result(id: number, name: string, text: string, isError = false): EntryRecord {
-  return entry(id, "pi.tool-result", [
-    {
-      role: "toolResult",
-      toolCallId: "c1",
-      toolName: name,
-      content: [{ type: "text", text }],
-      isError,
-      timestamp: 0,
-    },
-  ]);
-}
 
 describe("row", () => {
   it("previews user text as one line", () => {
@@ -95,7 +42,7 @@ describe("row", () => {
       label: "tool result · bash",
       description: "3 passed, 1 failed",
     });
-    expect(row(result(7, "bash", "no such file", true))).toEqual({
+    expect(row(result(7, "bash", "no such file", { isError: true }))).toEqual({
       label: "tool result · bash (error)",
       description: "no such file",
     });
@@ -110,7 +57,7 @@ describe("row", () => {
 
   it("falls back to bare kind words for empty, model-less, and unknown entries", () => {
     expect(row(entry(12, "pi.assistant"))).toEqual({ label: "assistant" });
-    expect(row(answer(13, [], ""))).toEqual({ label: "assistant" });
+    expect(row(answer(13, [], { model: "" }))).toEqual({ label: "assistant" });
     expect(row(entry(14, "key.note"))).toEqual({ label: "key.note" });
     const note = entry(15, "key.note", [{ role: "user", content: "a placed note", timestamp: 0 }]);
     expect(row(note).label).toBe("key.note · a placed note");
