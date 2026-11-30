@@ -336,6 +336,16 @@ describe("host", () => {
     expect(await response.text()).toContain("/cwd");
   });
 
+  test("a run that omits its cwd is rejected at that field", async () => {
+    const response = await app.request("/api/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hi" }),
+    });
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain("/cwd");
+  });
+
   test("an interrupt is accepted and an unknown transcript is refused", async () => {
     const id = await startRun("say hello");
     const abort = await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
