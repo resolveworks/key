@@ -27,10 +27,13 @@ import {
   LiveDoc,
   type ModelRef,
   type Page,
+  type RunFailureReason,
   type SessionDocToken,
   type Storage,
   type TaskGraph,
+  type TaskId,
   type TaskRecord,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -90,11 +93,14 @@ export async function production(): Promise<HostOptions> {
   };
 }
 
-/** One line in the transcript picker: a conversation, whether it streams, and whether it needs a human. */
+/** One line in the transcript picker: a conversation, what the row calls it, and what it does. */
 export type Summary = {
   readonly id: number;
-  /** The prompt that started this conversation. */
-  readonly label: string;
+  /** What started this conversation: a cascade's head, or the run that mints it. */
+  readonly kind: "kickoff" | "worker" | "researcher" | "successor";
+  /** What the row calls it: a kickoff's and a researcher's first prompt line, a worker's name,
+   * a successor's children. */
+  readonly title: string;
   /** The directory this conversation runs in, unset until the conversation is configured. */
   readonly cwd?: string;
   /** Steps below the conversation whose task created this one: 0 for a cascade's kickoff. */
@@ -103,6 +109,9 @@ export type Summary = {
   readonly streaming: boolean;
   /** The cascade stopped here, the next move is the human's, and no one has looked since. */
   readonly attention: boolean;
+  /** The one word the row has room for beyond its kind: `running`, `waiting`, `your move`,
+   * `failed: <reason>`. */
+  readonly state?: string;
 };
 
 export class Host {
@@ -470,32 +479,42 @@ export class Host {
       const runs = (await all((cursor) =>
         tx.scanTasks({ kind: CONVERSATION_TASK }, SCAN_PAGE_SIZE, cursor),
       )) as RunRecord[];
+      /** The run that mints each listed conversation, by task id. */
+      const byTask = new Map(runs.map((run) => [Number(run.id), run]));
       // The list is the conversations that own a story: a cascade's kickoff and its
       // key.conversation children.
-      const listed = new Set(runs.map(({ id }) => Number(id)));
+      const listed = new Set(byTask.keys());
       const conversations = (
         await all((cursor) => tx.scanConversations({}, SCAN_PAGE_SIZE, cursor))
       )
         .map(({ id, owner }) => ({ id, owner }))
         .filter(({ owner }) => owner === undefined || listed.has(Number(owner.taskId)));
-      // Read each opening prompt and per-conversation document in the same commit, so every agent
-      // has the same label source and the list is one consistent picture. Drafts live only inside
-      // the commit, and the list needs just two scalars of the live one.
+      /** The conversation each run minted, which a successor's title names as its children. */
+      const minted = new Map<number, number>();
+      for (const { id, owner } of conversations)
+        if (owner !== undefined) minted.set(Number(owner.taskId), id);
+      // Read each conversation's documents and, for the two kinds a prompt names, its opening entry
+      // in the same commit: the list is one consistent picture. Drafts live only inside the commit,
+      // and the list needs just three scalars of the live one.
       const detail: ListedConversation[] = [];
       for (const { id, owner } of conversations) {
-        const first = (
-          await tx.scanEntries({ conversationId: id as ConversationId, order: "ascending" }, 1)
-        ).items[0];
-        const message = first?.model?.[0];
+        const run = owner === undefined ? undefined : byTask.get(Number(owner.taskId));
+        const input = run?.input;
         const live = await tx.doc(LiveDoc, id as ConversationId);
+        let title: string;
+        if (input?.kind === "worker") title = input.name;
+        else if (input?.kind === "successor")
+          title = `after ${input.on.map((task) => childId(minted, task)).join(", ")}`;
+        else title = await opening(tx, id as ConversationId);
         detail.push({
           id,
           owner,
-          label:
-            message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "",
+          kind: input?.kind ?? "kickoff",
+          title,
           cwd: (await tx.doc(AgentDoc, id as ConversationId)).cwd,
           streaming: live.run !== undefined,
-          aborted: live.runFailure?.reason === "aborted",
+          failure: live.runFailure?.reason,
+          waiting: run?.state.status === "waiting",
         });
       }
       // The graph holds live tasks only. Cascade liveness suppresses the final-frontier dot;
@@ -529,7 +548,7 @@ export class Host {
       const stopped = (conversation: ListedConversation): boolean => {
         if (blocked.has(conversation.id)) return true;
         if (closed(conversation)) return false;
-        if (conversation.aborted) return false;
+        if (conversation.failure === "aborted") return false;
         return !cascade.has(conversation.id);
       };
       // The settled marks are the doc: retire the stops that ended — the cascade moved on, so the
@@ -538,19 +557,22 @@ export class Host {
       const seen = new Set(seenDoc.seen);
       let changed = false;
       const summaries = forest(detail).map((conversation) => {
-        const { id, depth, label, cwd, streaming } = conversation;
+        const { id, kind, title, depth, cwd, streaming } = conversation;
         const stoppedHere = stopped(conversation);
         if (stoppedHere && this.#watchers.has(id) && !seen.has(id)) {
           seen.add(id);
           changed = true;
         } else if (!stoppedHere && seen.delete(id)) changed = true;
+        const attention = stoppedHere && !seen.has(id);
         return {
           id,
-          label,
+          kind,
+          title,
           cwd,
           depth,
           streaming,
-          attention: stoppedHere && !seen.has(id),
+          attention,
+          state: stateOf(conversation, attention),
         };
       });
       if (changed) seenDoc.seen = [...seen];
@@ -583,16 +605,45 @@ export class Host {
 /** A conversation the list shows, with the task edge that names and places it. */
 type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
 
-/** The same conversation with what its opening prompt and documents say. */
+/** The same conversation with what its run, its opening prompt, and its documents say. */
 type ListedConversation = ContextConversation & {
-  readonly label: string;
+  readonly kind: Summary["kind"];
+  readonly title: string;
   readonly cwd: string | undefined;
   readonly streaming: boolean;
-  readonly aborted: boolean;
+  /** Why the conversation's newest run ended without an answer; absent when it answered. */
+  readonly failure: RunFailureReason | undefined;
+  /** The successor's run is parked on its children until they settle. */
+  readonly waiting: boolean;
 };
 
-/** A key.conversation's stored record: its input names the conversation it mints. */
+/** A key.conversation's stored record: its input says what the row calls its conversation. */
 type RunRecord = TaskRecord<ConversationTaskInput, unknown, string>;
+
+/** A kickoff's or a researcher's opening prompt line: the question it was started with. */
+async function opening(tx: Tx, id: ConversationId): Promise<string> {
+  const first = (await tx.scanEntries({ conversationId: id, order: "ascending" }, 1)).items[0];
+  const message = first?.model?.[0];
+  return message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "";
+}
+
+/** The conversation a child task minted, as the `#id` a successor's title names it. */
+function childId(minted: Map<number, number>, task: TaskId<string>): string {
+  const id = minted.get(Number(task));
+  if (id === undefined) throw new Error(`child task ${task} minted no conversation`);
+  return `#${id}`;
+}
+
+/** The row's one state word, most immediate first: a live run is running, a run that ended without
+ * an answer failed, a successor parks on its children, and a stop with no one looking is the
+ * human's. An aborted run is the human's own hand, so it says nothing. */
+function stateOf(conversation: ListedConversation, attention: boolean): string | undefined {
+  if (conversation.streaming) return "running";
+  const { failure } = conversation;
+  if (failure !== undefined && failure !== "aborted") return `failed: ${failure}`;
+  if (conversation.waiting) return "waiting";
+  return attention ? "your move" : undefined;
+}
 
 /** The listed conversations in display order: one contiguous block per cascade — the tree rooted
  * at the ownerless kickoff conversation — the newest root first, so a cascade keeps its place as
