@@ -27,7 +27,7 @@ import { answer, type Git } from "./git.ts";
 import { ModelDefaultsDoc } from "./models.ts";
 import { RECALL } from "./recall.ts";
 import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
-import { ensureWorker, WORKER_NAME, workerBranch } from "./worker.ts";
+import { ensureWorker, retireWorker, WORKER_NAME, workerBranch } from "./worker.ts";
 
 export const CONVERSATION_INSTRUCTIONS = `
 <role>
@@ -169,10 +169,19 @@ const conversationTask = (git: Git) =>
           );
           return;
         }
+        let worktree: string | undefined;
+        if (record.input.kind === "worker") {
+          worktree = (await runtime.snapshot(AgentDoc, conversationId, context))?.cwd;
+          if (worktree === undefined)
+            throw new Error(
+              `key.conversation ${record.id}: worker ${record.input.name} has no checkout`,
+            );
+        }
         await runtime.commit(
           () => ({ status: "terminal", outcome: { status: "completed", result } }),
           context,
         );
+        if (worktree !== undefined) await retireWorker(git, worktree);
       },
     },
     abort: async (_record, runtime, context) => {

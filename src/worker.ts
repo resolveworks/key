@@ -30,3 +30,8 @@ export async function ensureWorker(
   }
   return path;
 }
+
+/** Retire a finished worker's own checkout; its branch stays for the successor and later workers. */
+export async function retireWorker(git: Git, worktree: string): Promise<void> {
+  await git(["worktree", "remove", "--force", worktree], worktree);
+}
