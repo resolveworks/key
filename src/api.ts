@@ -119,9 +119,9 @@ export function api(host: Host) {
             await host.entries(
               Number(c.req.param("id")),
               {
-                ...(minEntryId === undefined ? {} : { minEntryId: minEntryId as EntryId }),
-                ...(maxEntryId === undefined ? {} : { maxEntryId: maxEntryId as EntryId }),
-                ...(order === undefined ? {} : { order }),
+                minEntryId: minEntryId as EntryId,
+                maxEntryId: maxEntryId as EntryId,
+                order,
               },
               limit,
             ),
@@ -230,35 +230,13 @@ export function api(host: Host) {
         const login = host.login;
         if (login === undefined) return c.text("no login in progress", 404);
         return streamSSE(c, async (stream) => {
-          await new Promise<void>((resolve) => {
-            let sent = 0;
-            let settled = false;
-            let stop = (): void => {};
-            let chain = Promise.resolve();
-            const finish = (): void => {
-              if (settled) return;
-              settled = true;
-              stop();
-              resolve();
-            };
-            const flush = (): void => {
-              chain = chain
-                .then(async () => {
-                  while (sent < login.events.length) {
-                    const event = login.events[sent++];
-                    if (!stream.aborted) await stream.writeSSE({ data: JSON.stringify(event) });
-                  }
-                  if (login.finished) finish();
-                })
-                .catch(() => finish());
-            };
-            stop = login.follow(flush);
-            flush();
-            stream.onAbort(() => {
-              stop();
-              resolve();
-            });
-          });
+          let sent = 0;
+          while (!stream.aborted) {
+            while (sent < login.events.length)
+              await stream.writeSSE({ data: JSON.stringify(login.events[sent++]) });
+            if (login.finished) return;
+            await stream.sleep(50);
+          }
         });
       })
       .post(
