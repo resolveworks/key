@@ -67,7 +67,6 @@ type Pending = {
   readonly id: number;
   resolve(value: string): void;
   reject(error: Error): void;
-  detach(): void;
 };
 
 /** A login's events, replayed from wherever a client joins, until the flow is done. */
@@ -78,7 +77,6 @@ export class LoginSession {
   #models: Models;
   #controller = new AbortController();
   #events: LoginEvent[] = [];
-  #listeners = new Set<() => void>();
   #pending: Pending | undefined;
   #promptId = 0;
   #seq = 0;
@@ -103,35 +101,23 @@ export class LoginSession {
     void this.#run();
   }
 
-  /** The callback reads `events` from its own cursor. */
-  follow(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  }
-
   answer(id: number, value: string): void {
     const pending = this.#pending;
     if (pending === undefined || pending.id !== id)
       throw new Error(`no login prompt ${id} is waiting`);
     this.#pending = undefined;
-    pending.detach();
     pending.resolve(value);
   }
 
   abort(): void {
     if (this.#finished) return;
     this.#controller.abort(new Error("Login cancelled"));
-    const pending = this.#pending;
+    this.#pending?.reject(new Error("Login cancelled"));
     this.#pending = undefined;
-    if (pending !== undefined) {
-      pending.detach();
-      pending.reject(new Error("Login cancelled"));
-    }
   }
 
   #emit(event: LoginEventBody): void {
     this.#events.push({ ...event, seq: ++this.#seq });
-    for (const listener of this.#listeners) listener();
   }
 
   #finish(event: LoginEventBody): void {
@@ -170,31 +156,15 @@ export class LoginSession {
     if (this.#finished) return Promise.reject(new Error("login is no longer running"));
     const id = ++this.#promptId;
     this.#emit({ kind: "prompt", id, prompt: promptOf(prompt) });
-    return new Promise((resolve, reject) => {
-      const signal = prompt.signal;
-      const onAbort = (): void => {
-        if (this.#pending?.id !== id) return;
-        this.#pending = undefined;
-        reject(new Error("Login cancelled"));
-      };
-      const detach = (): void => signal?.removeEventListener("abort", onAbort);
-      if (signal?.aborted) {
-        reject(new Error("Login cancelled"));
-        return;
-      }
-      signal?.addEventListener("abort", onAbort, { once: true });
-      this.#pending = {
-        id,
-        resolve: (value) => {
-          detach();
-          resolve(value);
-        },
-        reject: (error) => {
-          detach();
-          reject(error);
-        },
-        detach,
-      };
-    });
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    const cancel = (): void => {
+      if (this.#pending?.id !== id) return;
+      this.#pending = undefined;
+      reject(new Error("Login cancelled"));
+    };
+    this.#pending = { id, resolve, reject };
+    if (prompt.signal?.aborted === true) cancel();
+    else prompt.signal?.addEventListener("abort", cancel, { once: true });
+    return promise;
   }
 }
