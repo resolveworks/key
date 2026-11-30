@@ -24,7 +24,8 @@ const context = BACKGROUND_CONTEXT;
 const daemon = "/daemon";
 const home = homedir();
 const runtimeDirectory = join("/run/user", String(userInfo().uid));
-const store = join(home, ".local/share/pnpm");
+// Where the agent socket lives on the host, so the inherited SSH_AUTH_SOCK names a mounted path.
+const sshAgentSocket = join(runtimeDirectory, "ssh-agent.socket");
 // The checkouts git answers for; a path outside them is a plain directory.
 const repository = "/key/sandbox/repository";
 const worktree = "/key/sandbox/worktree";
@@ -45,19 +46,10 @@ const declaration = {
     { path: "~/.ssh/config", readonly: true },
     { path: "~/.ssh/known_hosts", readonly: true },
     { path: "~/.ssh/id_ed25519.pub", readonly: true },
-    { path: "~/.ssh/agent.sock" },
+    { path: sshAgentSocket },
     { path: "~/Projects", readonly: true },
     { path: "~/android", readonly: true },
   ],
-  env: {
-    LANG: "en_US.UTF-8",
-    PATH: "/usr/local/bin:/usr/bin:/bin:~/.local/share/pnpm/bin:~/.local/bin:~/.cargo/bin",
-    SSH_AUTH_SOCK: "~/.ssh/agent.sock",
-    UV_PREVIEW_FEATURES: "centralized-project-envs",
-    PNPM_HOME: "~/.local/share/pnpm",
-    pnpm_config_store_dir: "~/.local/share/pnpm/store",
-    pnpm_config_enable_global_virtual_store: "true",
-  },
 };
 
 afterEach(() => {
@@ -126,24 +118,15 @@ describe("sandboxCommand", () => {
     expect(worktree).toBeGreaterThan(previous);
     const binary = indexOf(command, "--ro-bind", daemon, daemon);
     expect(binary).toBeGreaterThan(worktree);
-    expect(indexOf(command, "--clearenv")).toBe(-1);
     expect(indexOf(command, "--chdir", cwd)).toBeGreaterThan(binary);
     expect(command.slice(-2)).toEqual(["--", daemon]);
   });
 
-  test("inherits the environment and sets only the declared variables", () => {
-    const config = loaded();
-    const command = sandboxCommand(temp("key-sandbox-env-"), daemon, config);
-    const environment = new Map<string, string>();
-    for (let index = 0; index < command.length; index++) {
-      if (command[index] === "--setenv") environment.set(command[index + 1], command[index + 2]);
-    }
+  test("keeps the inherited environment: neither cleared nor overridden", () => {
+    const command = sandboxCommand(temp("key-sandbox-env-"), daemon, loaded());
 
-    expect(indexOf(command, "--clearenv")).toBe(-1);
-    expect([...environment.keys()].sort()).toEqual(Object.keys(config.env).sort());
-    for (const [name, value] of Object.entries(config.env)) {
-      expect(environment.get(name)).toBe(value);
-    }
+    expect(command).not.toContain("--clearenv");
+    expect(command).not.toContain("--setenv");
   });
 
   test("mounts the data directory read-only for recall", () => {
@@ -161,7 +144,7 @@ describe("sandboxCommand", () => {
   });
 
   test("mounts the bundled recall guide read-only at its prompt path", () => {
-    const command = sandboxCommand(temp("key-sandbox-recall-"), daemon, { mount: [], env: {} });
+    const command = sandboxCommand(temp("key-sandbox-recall-"), daemon, { mount: [] });
 
     expect(indexOf(command, "--ro-bind", RECALL_DIR, RECALL_DIR)).toBeGreaterThan(
       indexOf(command, "--tmpfs", home),
@@ -180,36 +163,27 @@ describe("sandboxCommand", () => {
     }
   });
 
-  test("mounts the store even when its selectors are not declared", () => {
-    const withoutSelectors = loadSandboxManifest(
-      writeManifest({ mount: [{ path: "~/.local/share/pnpm" }], env: {} }),
-    );
-    const command = sandboxCommand(temp("key-sandbox-store-"), daemon, withoutSelectors);
-
-    expect(indexOf(command, "--bind", store, store)).toBeGreaterThanOrEqual(0);
-
-    // The selectors are load-bearing: they must name the store the manifest mounts.
-    const config = loaded();
-    expect(config.mount.some(({ path }) => path === store)).toBe(true);
-    expect(config.env.PNPM_HOME).toBe(store);
-    expect(config.env.pnpm_config_store_dir).toBe(join(store, "store"));
-  });
-
   test("a missing file, an unknown key or a wrong type throws with the file and field", () => {
     const missing = join(temp("key-sandbox-missing-"), "sandbox.json");
     expect(() => loadSandboxManifest(missing)).toThrow(missing);
 
-    const unknown = writeManifest({ mount: [{ path: "/x", writable: true }], env: {} });
+    const unknown = writeManifest({ mount: [{ path: "/x", writable: true }] });
     expect(() => loadSandboxManifest(unknown)).toThrow(/\/mount\/0\/writable/);
 
-    const wrong = writeManifest({ mount: "/x", env: {} });
+    const wrong = writeManifest({ mount: "/x" });
     expect(() => loadSandboxManifest(wrong)).toThrow(/\/mount/);
+  });
+
+  test("a manifest that still declares env throws at load", () => {
+    const file = writeManifest({ mount: [], env: { PATH: "/usr/bin" } });
+
+    expect(() => loadSandboxManifest(file)).toThrow(`${file}: /env`);
   });
 
   test("binds the main repository's git dir for a linked worktree", () => {
     setGitCheckout(worktree, join(repository, ".git"), "worktree");
 
-    const command = sandboxCommand(worktree, daemon, { mount: [], env: {} });
+    const command = sandboxCommand(worktree, daemon, { mount: [] });
 
     expect(binds(command)).toEqual([worktree, join(repository, ".git")]);
   });
@@ -217,7 +191,7 @@ describe("sandboxCommand", () => {
   test("binds a repository's own git dir", () => {
     setGitCheckout(repository, join(repository, ".git"), "main");
 
-    const command = sandboxCommand(repository, daemon, { mount: [], env: {} });
+    const command = sandboxCommand(repository, daemon, { mount: [] });
 
     expect(binds(command)).toEqual([repository, join(repository, ".git")]);
   });
@@ -225,13 +199,13 @@ describe("sandboxCommand", () => {
   test("binds no git dir when the cwd is not a repository", () => {
     const cwd = temp("key-sandbox-plain-");
 
-    expect(binds(sandboxCommand(cwd, daemon, { mount: [], env: {} }))).toEqual([cwd]);
+    expect(binds(sandboxCommand(cwd, daemon, { mount: [] }))).toEqual([cwd]);
   });
 
   test("a detached HEAD has no branch, and binds its git dir all the same", async () => {
     setGitCheckout(detached, join(detached, ".git"));
 
-    expect(binds(sandboxCommand(detached, daemon, { mount: [], env: {} }))).toEqual([
+    expect(binds(sandboxCommand(detached, daemon, { mount: [] }))).toEqual([
       detached,
       join(detached, ".git"),
     ]);
@@ -266,7 +240,7 @@ describe("sandboxEnv", () => {
       7 as ConversationId,
       "/cwd",
       daemon,
-      { mount: [], env: {} },
+      { mount: [] },
       withAbortSignal(controller.signal, context),
       { open: () => ({ connection, env }) },
     );

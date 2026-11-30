@@ -85,10 +85,7 @@ export type HostOptions = {
   readonly port: number;
   /** The interface the server listens on: `KEY_BIND`, loopback by default. */
   readonly hostname: string;
-  /**
-   * The declared mounts every conversation's sandbox gets, and the env overrides applied to its
-   * inherited environment.
-   */
+  /** The declared mounts every conversation's sandbox gets. */
   readonly manifest: SandboxManifest;
 };
 
