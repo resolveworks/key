@@ -14,9 +14,8 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { FilterList } from "./filter-list.ts";
-import { LAYOUT } from "./list.ts";
 import type { LoginEvent, LoginPrompt, ProviderInfo } from "./login.ts";
-import { selectTheme, style } from "./theme.ts";
+import { LAYOUT, selectTheme, style } from "./theme.ts";
 
 const PROMPT_MAX_VISIBLE = 12;
 
@@ -181,12 +180,18 @@ export class LoginView extends Container implements Focusable {
     if (getKeybindings().matches(data, "tui.select.cancel")) this.#onCancel();
   }
 
-  #showPrompt(id: number, prompt: LoginPrompt): void {
-    this.#promptId = id;
-    this.#secret = prompt.type === "secret";
+  /** Drop whatever prompt stands, so the next one — a choice, a line, an answer — starts clean. */
+  #dropPrompt(): void {
+    this.#promptId = undefined;
     this.#input = undefined;
     this.#list = undefined;
     this.#promptContainer.clear();
+  }
+
+  #showPrompt(id: number, prompt: LoginPrompt): void {
+    this.#dropPrompt();
+    this.#promptId = id;
+    this.#secret = prompt.type === "secret";
     this.#promptContainer.addChild(new Spacer(1));
     this.#promptContainer.addChild(new Text(style.text(prompt.message), 0, 0));
 
@@ -226,10 +231,7 @@ export class LoginView extends Container implements Focusable {
     const id = this.#promptId;
     if (id === undefined) return;
     const shown = this.#secret ? "••••••" : value;
-    this.#promptId = undefined;
-    this.#input = undefined;
-    this.#list = undefined;
-    this.#promptContainer.clear();
+    this.#dropPrompt();
     this.#promptContainer.addChild(new Spacer(1));
     this.#promptContainer.addChild(new Text(style.dim(`  > ${shown}`), 0, 0));
     this.#onAnswer(id, value);
@@ -268,10 +270,7 @@ export class LoginView extends Container implements Focusable {
   #finish(message?: string): void {
     if (this.#finished) return;
     this.#finished = true;
-    this.#promptId = undefined;
-    this.#input = undefined;
-    this.#list = undefined;
-    this.#promptContainer.clear();
+    this.#dropPrompt();
     if (message !== undefined) this.#line(message, style.error);
     this.#onFinish(message);
   }

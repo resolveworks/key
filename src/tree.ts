@@ -9,9 +9,6 @@ import { FilterList } from "./filter-list.ts";
 import { shortenHome } from "./footer.ts";
 import { firstString } from "./trajectory.ts";
 
-/** What one entry shows, in the shape SelectList draws. */
-export type TreeRow = { readonly label: string; readonly description?: string };
-
 const keyOf = (entry: EntryRecord): string => String(entry.id);
 
 /** The entry's message of `role`, the one its kind promises. */
@@ -32,7 +29,7 @@ const textOf = (entry: EntryRecord): string =>
   oneLine(contentText(ofRole(entry, "user")?.content ?? ""));
 
 /** `kind · preview`, or the bare kind when the entry shows nothing of its own. */
-function textRow(kind: string, text: string): TreeRow {
+function textRow(kind: string, text: string) {
   return { label: text === "" ? kind : `${kind} · ${text}` };
 }
 
@@ -43,7 +40,7 @@ function callLabel(call: ToolCall): string {
 }
 
 /** The row an entry gets as a fork cutoff. */
-export function row(entry: EntryRecord): TreeRow {
+export function row(entry: EntryRecord): { readonly label: string; readonly description?: string } {
   switch (entry.kind) {
     case "pi.assistant": {
       const message = ofRole(entry, "assistant");

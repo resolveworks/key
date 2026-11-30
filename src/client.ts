@@ -2,7 +2,6 @@
 // and every view's own draft — and renders the whole screen from that state on change.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -26,6 +25,7 @@ import {
   matchesKey,
   ProcessTerminal,
   type SelectItem,
+  SelectList,
   Spacer,
   setKeybindings,
   Text,
@@ -37,15 +37,14 @@ import { EventSource } from "undici";
 import type { api } from "./api.ts";
 import type { Target } from "./defaults.ts";
 import type { FilterList } from "./filter-list.ts";
-import { dot, Footer, type Stats } from "./footer.ts";
+import { dot, Footer, type Stats, shortenHome } from "./footer.ts";
 import type { Summary } from "./host.ts";
-import { selectList } from "./list.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
 import type { ModelDefaults, ModelInfo } from "./models.ts";
 import { provider } from "./prompt.ts";
-import { selectTheme, style } from "./theme.ts";
+import { LAYOUT, selectTheme, style } from "./theme.ts";
 import type { ThinkingDefaults } from "./thinking.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
@@ -104,7 +103,6 @@ export async function open(base: string): Promise<void> {
   let starting = false;
   let loginWatch: (() => void) | undefined;
 
-  /** A failed action, shown once until the next state replaces it. */
   const fail = (error: unknown): void => {
     notice = String(error);
     render();
@@ -125,9 +123,6 @@ export async function open(base: string): Promise<void> {
     const here = place();
     return here.kind === "transcript" ? inheritCwd(summaries, here.id) : here.cwd;
   };
-
-  /** Only a conversation or an already-targeted composer gives `/new` a path to prefill. */
-  const freshDefault = (): string | undefined => leaving();
 
   // The terminal owns the screen and the scrollback: within a view the document only grows, so
   // rendered lines scroll up into history instead of being redrawn. A selector replaces the
@@ -154,7 +149,7 @@ export async function open(base: string): Promise<void> {
       throw error;
     }
   };
-  prompt.setAutocompleteProvider(provider(complete, freshDefault));
+  prompt.setAutocompleteProvider(provider(complete, leaving));
   /** The composer's draft, wherever it lives: the editor's text while open, its store while covered. */
   const composerDraft = (): string =>
     place().kind === "new" ? prompt.getText() : (drafts.get("new") ?? "");
@@ -233,7 +228,12 @@ export async function open(base: string): Promise<void> {
     if (mode.kind === "list") {
       const page = mode;
       hidePrompt();
-      const list = selectList(rows(summaries), Math.max(1, tui.terminal.rows - 2));
+      const list = new SelectList(
+        rows(summaries),
+        Math.max(1, tui.terminal.rows - 2),
+        selectTheme,
+        LAYOUT,
+      );
       const index = summaries.findIndex((summary) => summary.id === page.selected);
       if (index >= 0) list.setSelectedIndex(index);
       list.onSelectionChange = (item) => {
@@ -560,30 +560,20 @@ export async function open(base: string): Promise<void> {
     }
   };
 
+  /** The commands that open a view; each spends the draft it was typed into. */
+  const commands = new Map<string, () => void>([
+    ["/list", showList],
+    ["/model", () => void showModels("conversation", place())],
+    ["/thinking", () => void showThinking("conversation", place())],
+    ["/login", () => void showLogin(place())],
+    ["/tree", () => showTree(place())],
+  ]);
+
   prompt.onSubmit = (text: string): void => {
-    if (text.trim() === "/list") {
+    const command = commands.get(text.trim());
+    if (command !== undefined) {
       spend();
-      showList();
-      return;
-    }
-    if (text.trim() === "/model") {
-      spend();
-      void showModels("conversation", place());
-      return;
-    }
-    if (text.trim() === "/thinking") {
-      spend();
-      void showThinking("conversation", place());
-      return;
-    }
-    if (text.trim() === "/login") {
-      spend();
-      void showLogin(place());
-      return;
-    }
-    if (text.trim() === "/tree") {
-      spend();
-      showTree(place());
+      command();
       return;
     }
     const fresh = /^\/new(?:\s+(.+))?$/.exec(text.trim());
@@ -752,7 +742,7 @@ export function rows(summaries: readonly Summary[]): SelectItem[] {
   let above: string | undefined;
   return summaries.map((summary) => {
     if (summary.depth === 0) place = summary.cwd;
-    const moved = place !== above && place !== undefined ? shorten(place) : undefined;
+    const moved = place !== above && place !== undefined ? shortenHome(place) : undefined;
     above = place;
     const right = moved ?? summary.state;
     return {
@@ -766,12 +756,6 @@ export function rows(summaries: readonly Summary[]): SelectItem[] {
 /** The mark that opens a row: its depth, its dot, and the bang of a stop no one has looked at. */
 function mark({ depth, streaming, attention }: Summary): string {
   return `${"  ".repeat(depth)}${dot(streaming)} ${attention ? style.warning("!") : " "}`;
-}
-
-/** A place as a person reads it: under the home directory, `~` for it. */
-function shorten(cwd: string): string {
-  const home = homedir();
-  return cwd === home || cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
 }
 
 /** The places that need a human as a ring: a drafted composer first, then the attention
