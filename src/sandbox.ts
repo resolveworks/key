@@ -1,5 +1,5 @@
-// One conversation's bubblewrap sandbox: a private home, the mounts the host declares, and key's
-// inherited environment with the manifest's overrides on top.
+// One conversation's bubblewrap sandbox: a private home, the mounts the host declares, and the
+// environment inherited as it is.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -8,7 +8,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { arr, bool, compile, map, obj, opt, type Static, str } from "@earendil-works/pi-schema";
+import { arr, bool, compile, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import { dataDir, sandboxFile } from "./config.ts";
 import { RECALL_DIR } from "./recall.ts";
 
@@ -23,7 +23,6 @@ const manifestSchema = obj({
       readonly: opt(bool()),
     }),
   ),
-  env: map(str()),
 });
 
 export type SandboxManifest = Static<typeof manifestSchema>;
@@ -118,8 +117,6 @@ export function sandboxCommand(cwd: string, daemon: string, config: SandboxManif
     "--ro-bind",
     daemon,
     daemon,
-    // bwrap inherits the host environment; these are overrides on top of it.
-    ...Object.entries(config.env).flatMap(([name, value]) => ["--setenv", name, value]),
     "--die-with-parent",
     "--chdir",
     cwd,
