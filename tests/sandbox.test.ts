@@ -163,23 +163,6 @@ describe("sandboxCommand", () => {
     }
   });
 
-  test("a missing file, an unknown key or a wrong type throws with the file and field", () => {
-    const missing = join(temp("key-sandbox-missing-"), "sandbox.json");
-    expect(() => loadSandboxManifest(missing)).toThrow(missing);
-
-    const unknown = writeManifest({ mount: [{ path: "/x", writable: true }] });
-    expect(() => loadSandboxManifest(unknown)).toThrow(/\/mount\/0\/writable/);
-
-    const wrong = writeManifest({ mount: "/x" });
-    expect(() => loadSandboxManifest(wrong)).toThrow(/\/mount/);
-  });
-
-  test("a manifest that still declares env throws at load", () => {
-    const file = writeManifest({ mount: [], env: { PATH: "/usr/bin" } });
-
-    expect(() => loadSandboxManifest(file)).toThrow(`${file}: /env`);
-  });
-
   test("binds the main repository's git dir for a linked worktree", () => {
     setGitCheckout(worktree, join(repository, ".git"), "worktree");
 

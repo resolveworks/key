@@ -8,7 +8,6 @@ import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { arr, bool, compile, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import { dataDir, sandboxFile } from "./config.ts";
 import { noAnswer } from "./git.ts";
 import { RECALL_DIR } from "./recall.ts";
@@ -17,18 +16,9 @@ const home = homedir();
 // Where pnpm keeps its store operation locks, and where the session sockets live.
 const runtimeDirectory = join("/run/user", String(userInfo().uid));
 
-const manifestSchema = obj({
-  mount: arr(
-    obj({
-      path: str({ minLength: 1 }),
-      readonly: opt(bool()),
-    }),
-  ),
-});
-
-export type SandboxManifest = Static<typeof manifestSchema>;
-
-const manifest = compile(manifestSchema);
+export type SandboxManifest = {
+  readonly mount: readonly { readonly path: string; readonly readonly?: boolean }[];
+};
 
 /** Replace `~` with the host home throughout a parsed manifest. */
 function expand(value: unknown): unknown {
@@ -39,21 +29,9 @@ function expand(value: unknown): unknown {
   return value;
 }
 
-/** Read, expand and validate the config directory's `sandbox.json`; a missing file, unknown key or wrong type throws. */
+/** Read and expand the config directory's `sandbox.json`: the mounts every conversation gets. */
 export function loadSandboxManifest(file = sandboxFile()): SandboxManifest {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new Error(`${file}: ${error.message}`);
-    throw error;
-  }
-  const value = expand(parsed);
-  if (!manifest.check(value)) {
-    const [first] = manifest.errors(value);
-    throw new Error(`${file}: ${first?.path ?? "/"}: ${first?.message ?? "invalid"}`);
-  }
-  return value;
+  return expand(JSON.parse(readFileSync(file, "utf8"))) as SandboxManifest;
 }
 
 export type Sandbox = { readonly connection: Connection; readonly env: RemoteExecutionEnv };
