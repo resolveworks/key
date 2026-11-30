@@ -48,7 +48,7 @@ import { authFile, dataDir, port, sessionFile } from "./config.ts";
 import { targetCwd } from "./cwd.ts";
 import type { Target } from "./defaults.ts";
 import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
-import { git } from "./git.ts";
+import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
 import { type ModelDefaults, ModelDefaultsDoc, type ModelInfo } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
@@ -614,13 +614,5 @@ function forest<T extends ContextConversation>(
  * Git answers — symbols, worktrees, reftables, and the environment are its business, not ours. */
 async function branchOf(cwd: string | undefined): Promise<string | undefined> {
   if (cwd === undefined) return undefined;
-  try {
-    const branch = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd)).trim();
-    return branch === "" ? undefined : branch;
-  } catch (error) {
-    // A detached HEAD or a directory outside any repository has no branch to show.
-    const exit = (error as { cause?: { code?: unknown } }).cause?.code;
-    if (exit === 1 || exit === 128) return undefined;
-    throw error;
-  }
+  return (await answer(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd))?.trim() || undefined;
 }

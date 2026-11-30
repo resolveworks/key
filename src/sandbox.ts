@@ -10,6 +10,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import { arr, bool, compile, map, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import { dataDir, sandboxFile } from "./config.ts";
+import { noAnswer } from "./git.ts";
 import { RECALL_DIR } from "./recall.ts";
 
 const home = homedir();
@@ -69,8 +70,8 @@ function gitCommonDir(cwd: string): string | undefined {
       }).trim() || undefined
     );
   } catch (error) {
-    // Git's 128 is "not a repository": a plain directory has nothing to bind.
-    if ((error as { status?: number }).status === 128) return undefined;
+    // A plain directory has no git dir to bind; git's other failures are real.
+    if (noAnswer(error)) return undefined;
     throw error;
   }
 }
