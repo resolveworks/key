@@ -1,12 +1,13 @@
 # Recall
 
-Key keeps every conversation in one SQLite file, `$KEY_DATA_DIR/session.sqlite`, mounted read-only
-here. The schema is the interface: inspect it, project the JSON paths you want, and query the store.
-`record` blobs are large — prompts and tool output included — so select only the columns and paths
-you need; read a whole record when you want all of it.
+Key keeps every conversation in one SQLite file, `$XDG_DATA_HOME/key/session.sqlite`
+(`~/.local/share/key/session.sqlite` by default), mounted read-only at that path here. The schema is
+the interface: inspect it, project the JSON paths you want, and query the store. `record` blobs are
+large — prompts and tool output included — so select only the columns and paths you need; read a
+whole record when you want all of it.
 
 ```bash
-DB="$KEY_DATA_DIR/session.sqlite"
+DB="${XDG_DATA_HOME:-$HOME/.local/share}/key/session.sqlite"
 sqlite3 -readonly "$DB" ".schema conversations" ".schema entries"
 ```
 
@@ -86,7 +87,7 @@ sequence, ordering the union by `id` is already root to leaf.
 Recent conversations, with their edges and opening ask:
 
 ```bash
-sqlite3 -readonly "$KEY_DATA_DIR/session.sqlite" <<'SQL'
+sqlite3 -readonly "$DB" <<'SQL'
 with recursive lineage(id, root) as (
   select id, id from conversations
   union all
@@ -118,7 +119,7 @@ A fork's `opening` is inherited from its root, not the fork's own first turn. Ch
 conversation are the reverse edge:
 
 ```bash
-sqlite3 -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 42" <<'SQL'
+sqlite3 -readonly "$DB" -cmd ".param set :id 42" <<'SQL'
 select id from conversations where owner_conversation_id = :id order by id;
 SQL
 ```
@@ -126,7 +127,7 @@ SQL
 Find text, projecting an excerpt rather than the whole record:
 
 ```bash
-sqlite3 -readonly "$KEY_DATA_DIR/session.sqlite" \
+sqlite3 -readonly "$DB" \
   -cmd ".param set :term 'drop schema'" <<'SQL'
 select e.id, e.conversation_id,
        json_extract(e.record, '$.kind') as kind,
@@ -139,12 +140,12 @@ SQL
 
 The match reaches the whole record, tool output and system prompt included; narrow it with
 `json_extract(record, '$.kind')` or add `and conversation_id = :id`. Read a hit exactly by its id:
-`sqlite3 -readonly "$KEY_DATA_DIR/session.sqlite" "select record from entries where id = 123"`.
+`sqlite3 -readonly "$DB" "select record from entries where id = 123"`.
 
 A conversation's human turns, with `jq` parsing the record and projecting the text:
 
 ```bash
-sqlite3 -json -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 42" \
+sqlite3 -json -readonly "$DB" -cmd ".param set :id 42" \
   "select id, record from entries where conversation_id = :id and json_extract(record, '$.kind') = 'pi.user' order by id" \
 | jq -r '.[] | (.record | fromjson) as $record | "\(.id)  " + ($record.model[0].content | if type == "string" then . else [.[] | .text? // empty] | join(" ") end)'
 ```
@@ -152,7 +153,7 @@ sqlite3 -json -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 42" 
 One entry, with only the fields you chose:
 
 ```bash
-sqlite3 -json -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 88" \
+sqlite3 -json -readonly "$DB" -cmd ".param set :id 88" \
   "select record from entries where id = :id" \
 | jq '.[0].record | fromjson | {id, kind, role: .model[0].role, content: .model[0].content}'
 ```
@@ -160,7 +161,7 @@ sqlite3 -json -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 88" 
 A conversation's whole fork chain:
 
 ```bash
-sqlite3 -readonly "$KEY_DATA_DIR/session.sqlite" -cmd ".param set :id 42" <<'SQL'
+sqlite3 -readonly "$DB" -cmd ".param set :id 42" <<'SQL'
 with recursive chain(conversation, upper) as (
   select :id, 9223372036854775807
   union all

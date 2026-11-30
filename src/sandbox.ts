@@ -1,4 +1,5 @@
-// One conversation's bubblewrap sandbox: a private home, the mounts the host declares, and only its environment.
+// One conversation's bubblewrap sandbox: a private home, the mounts the host declares, and key's
+// inherited environment with the manifest's overrides on top.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -117,19 +118,7 @@ export function sandboxCommand(cwd: string, daemon: string, config: SandboxManif
     "--ro-bind",
     daemon,
     daemon,
-    "--clearenv",
-    "--setenv",
-    "HOME",
-    home,
-    "--setenv",
-    "TMPDIR",
-    "/tmp",
-    "--setenv",
-    "XDG_RUNTIME_DIR",
-    runtimeDirectory,
-    "--setenv",
-    "KEY_DATA_DIR",
-    dataDir(),
+    // bwrap inherits the host environment; these are overrides on top of it.
     ...Object.entries(config.env).flatMap(([name, value]) => ["--setenv", name, value]),
     "--die-with-parent",
     "--chdir",
