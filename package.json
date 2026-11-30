@@ -24,7 +24,6 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "build:env": "node scripts/build-env.mjs",
     "serve": "node src/main.ts serve",
     "client": "node src/main.ts client",
     "check": "biome check && tsc",

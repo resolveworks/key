@@ -99,8 +99,7 @@ pnpm client
 ```
 
 `pnpm build` compiles the published artifact into `dist/`; `pnpm serve` and `pnpm client` run the
-source directly. `pnpm build:env` builds the pi checkout beside this repository and puts its
-daemon where local sessions look. The published package ships pi's daemon already.
+source directly.
 
 ```sh
 pnpm check
