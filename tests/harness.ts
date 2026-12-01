@@ -307,14 +307,15 @@ export function requestText(messages: readonly Message[]): string {
     .join("\n");
 }
 
-/** Answer the parent with one script and any conversation whose prompt contains a key with another. */
+/** Route on a child's prompt or a successor's handoff, not its attached child tasks. */
 export function route(
   parent: FauxResponseStep,
   children: Readonly<Record<string, FauxResponseStep>>,
 ): FauxResponseStep {
   return (request, options, state, model) => {
     const text = requestText(request.messages);
-    const key = Object.keys(children).find((candidate) => text.includes(candidate));
+    const prompt = text.match(/<handoff>\n([\s\S]*?)\n<\/handoff>/)?.[1] ?? text;
+    const key = Object.keys(children).find((candidate) => prompt.includes(candidate));
     const step = key === undefined ? parent : children[key];
     return typeof step === "function" ? step(request, options, state, model) : step;
   };

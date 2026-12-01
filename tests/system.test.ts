@@ -8,6 +8,7 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONVERSATION_INSTRUCTIONS } from "../src/system.ts";
 import { workerBranch } from "../src/worker.ts";
 import { gitCalls, resetGit, setGitDiff } from "./git.ts";
 import {
@@ -86,16 +87,36 @@ async function waitForSuccessor(
   return next as ConversationTaskRecord;
 }
 
+describe("the handoff contract", () => {
+  it("distinguishes direct answers from successor handoffs", () => {
+    const instructions = CONVERSATION_INSTRUCTIONS.replace(/\s+/g, " ");
+    expect(instructions).toContain("When you do not delegate, answer the user directly.");
+    expect(instructions).toContain("Your final assistant message is the handoff");
+    expect(instructions).toContain("not a status update to the user");
+    expect(instructions).toContain("without this conversation's transcript");
+    expect(instructions).toContain("decisions, completed work and verification");
+  });
+});
+
 describe("the child cascade", () => {
   it("one delegation starts one worker immediately and then a fresh successor", async () => {
     const { faux, harness } = await fresh();
     const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
 
-    await started(harness, "kick off");
+    const parent = await started(harness, "kick off");
     const child = children(await cascade(harness))[0];
     const next = await waitForSuccessor(harness, [child.id]);
 
+    const messages = (await entries(harness, parent)).flatMap((entry) => entry.model ?? []);
+    const tool = messages
+      .flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []))
+      .find((tool) => tool.name === "delegate_implementation");
+    expect(tool?.description).toContain("final assistant message");
+    expect(tool?.description).toContain("without your transcript");
+    const result = messages.find((message) => message.role === "toolResult");
+    expect(JSON.stringify(result)).toContain("final assistant message");
+    expect(JSON.stringify(result)).toContain("without your transcript");
     expect(child.input).toEqual({ kind: "worker", name: "a", prompt: "task for a" });
     expect(next.input).toEqual({
       kind: "successor",
@@ -148,7 +169,7 @@ describe("the child cascade", () => {
     await harness.waitForTask(next.id, context);
   });
 
-  it("gives a successor a worker's diff instead of its final message", async () => {
+  it("gives a successor a worker's task, diff, and final report", async () => {
     const { faux, harness } = await fresh();
     resetGit();
     setGitDiff("diff --git a/auth.ts b/auth.ts\n+fixed");
@@ -162,7 +183,8 @@ describe("the child cascade", () => {
     );
 
     expect(transcript).toContain("diff --git a/auth.ts b/auth.ts");
-    expect(transcript).not.toContain("worker summary");
+    expect(transcript).toContain("<task>\\ntask for a\\n</task>");
+    expect(transcript).toContain("<answer>\\nworker summary\\n</answer>");
     expect(gitCalls()).toContainEqual(["diff", "HEAD...worker/a"]);
     await harness.waitForTask(next.id, context);
   });
@@ -172,8 +194,8 @@ describe("the child cascade", () => {
     resetGit();
     const step: FauxResponseStep = (request) => {
       const text = requestText(request.messages);
-      if (text.includes("investigate auth")) return turn("RESEARCH-FINDINGS");
       if (text.includes("Successor of conversation")) return turn("summed");
+      if (text.includes("investigate auth")) return turn("RESEARCH-FINDINGS");
       if (request.messages.at(-1)?.role === "toolResult") return turn("research started");
       return fauxAssistantMessage(
         fauxToolCall("delegate_research", { prompt: "investigate auth" }),
@@ -184,14 +206,24 @@ describe("the child cascade", () => {
     };
     faux.setResponses([step, step, step, step]);
 
-    await started(harness, "kick off");
+    const parent = await started(harness, "kick off");
     const child = children(await cascade(harness))[0];
     const next = await waitForSuccessor(harness, [child.id]);
     const transcript = JSON.stringify(
       await entries(harness, await conversationOf(harness, next.id)),
     );
 
+    const messages = (await entries(harness, parent)).flatMap((entry) => entry.model ?? []);
+    const tool = messages
+      .flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []))
+      .find((tool) => tool.name === "delegate_research");
+    expect(tool?.description).toContain("final assistant message");
+    expect(tool?.description).toContain("without your transcript");
+    const result = messages.find((message) => message.role === "toolResult");
+    expect(JSON.stringify(result)).toContain("final assistant message");
+    expect(JSON.stringify(result)).toContain("without your transcript");
     expect(child.input).toEqual({ kind: "researcher", prompt: "investigate auth" });
+    expect(transcript).toContain("<task>\\ninvestigate auth\\n</task>");
     expect(transcript).toContain("RESEARCH-FINDINGS");
     expect(gitCalls().filter(([verb]) => verb !== "rev-parse")).toEqual([]);
     await harness.waitForTask(next.id, context);
@@ -209,6 +241,11 @@ describe("the child cascade", () => {
     const transcript = await entries(harness, parent);
     const roles = transcript.flatMap((entry) => entry.model?.map((message) => message.role));
     expect(roles.filter((role) => role === "user")).toHaveLength(1);
+    const inherited = await entries(harness, await conversationOf(harness, next.id));
+    const opening = requestText(inherited.flatMap((entry) => entry.model ?? []));
+    expect(opening).toContain("<handoff>\na is on its way\n</handoff>");
+    expect(opening).not.toContain("kick off");
+    expect(opening).not.toContain("I delegated a.");
   });
 
   it("a run that starts no children ends the cascade", async () => {

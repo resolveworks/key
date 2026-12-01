@@ -1,7 +1,6 @@
 // A restart is the crash-recovery path: a new Harness on the same storage takes up the work the
 // first one left, and nothing it already committed happens twice.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,12 +139,10 @@ describe("restart", () => {
 
     const second = await restart(storage, first, setup, env);
     opened.push(second);
-    const finish: FauxResponseStep = (request) => {
-      const text = requestText(request.messages);
-      if (text.includes("do a")) return fauxAssistantMessage("child a done");
-      if (text.includes("do b")) return fauxAssistantMessage("child b done");
-      return fauxAssistantMessage("successor done");
-    };
+    const finish = route(fauxAssistantMessage("successor done"), {
+      "do a": fauxAssistantMessage("child a done"),
+      "do b": fauxAssistantMessage("child b done"),
+    });
     setup.faux.setResponses([finish, finish, finish]);
     second.resume();
     const after = await vi.waitFor(async () => {
@@ -164,6 +161,17 @@ describe("restart", () => {
     expect(successors[0]?.input).toMatchObject({
       kind: "successor",
       on: children.map((record) => record.id),
+      handoff: "delegated",
+    });
+    const opening = requestText(
+      (await entries(second, await conversationOf(second, successors[0].id))).flatMap(
+        (entry) => entry.model ?? [],
+      ),
+    );
+    expect(opening).toContain("<handoff>\ndelegated\n</handoff>");
+    expect(successors[0]?.state.outcome).toEqual({
+      status: "completed",
+      result: "successor done",
     });
     const answers = ["child a done", "child b done"];
     for (const [index, child] of children.entries()) {

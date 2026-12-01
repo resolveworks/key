@@ -55,16 +55,20 @@ independent children for the current wave in parallel.
 </delegation>
 
 <handoff>
-delegate_implementation and delegate_research start separate conversations; they are not
-background jobs within your run. Once you have launched the current wave, your run is complete.
-End it immediately with a concise handoff for your successor: the overall goal,
-why you delegated this work, the current plan, and what remains to decide. Do
-not merely report that children were started. Do not continue the delegated
-work, wait, or poll for results.
+When you do not delegate, answer the user directly.
+After delegating, finish launching the independent children for this wave, then
+end the run. Do not continue the delegated work, wait, or poll for results.
 
-After the children settle, a separate successor conversation receives your
-handoff and their results and decides what to do next. The handoff is context,
-not a binding plan: child results may invalidate it.
+Your final assistant message is the handoff to a successor, not a status update
+to the user. It arrives in <handoff> alongside the children's tasks and results,
+without this conversation's transcript. Make it self-contained: the user's goal,
+relevant constraints and decisions, completed work and verification, and next
+steps or open questions. Even if you already answered the user, restate the
+context the successor needs here.
+
+The successor evaluates the results and decides what to do next; the handoff is
+context, not a binding plan. If inherited context is insufficient, use session
+recall to read the referenced conversations rather than guessing.
 </handoff>
 `;
 export const WORKER_INSTRUCTIONS =
@@ -94,7 +98,7 @@ export type ConversationTaskInput =
       readonly kind: "successor";
       /** The children whose results the successor receives. */
       readonly on: readonly TaskId<string>[];
-      /** The predecessor's final answer. */
+      /** The predecessor's final assistant message. */
       readonly handoff: string;
     };
 
@@ -232,7 +236,7 @@ type Child = {
   readonly status: string;
 };
 
-/** The successor's opening: each child's diff, or its answer when it made no diff. */
+/** The successor's opening preserves the handoff and each child's task, report, and diff. */
 async function successorPrompt(
   input: Extract<ConversationTaskInput, { kind: "successor" }>,
   predecessor: ConversationId,
@@ -269,9 +273,11 @@ async function successorPrompt(
 
   const rendered: string[] = [];
   for (const child of children) {
+    const task = `<task>\n${child.input.prompt}\n</task>`;
+    const report = `<answer>\n${child.answer ?? `${child.input.kind} ${child.status}.`}\n</answer>`;
     if (child.input.kind === "researcher") {
       rendered.push(
-        `<researcher conversation="${child.conversation}">\n<answer>\n${child.answer ?? `Researcher ${child.status}.`}\n</answer>\n</researcher>`,
+        `<researcher conversation="${child.conversation}">\n${task}\n${report}\n</researcher>`,
       );
       continue;
     }
@@ -279,9 +285,13 @@ async function successorPrompt(
     const branch = workerBranch(child.input.name);
     const diff = (await git(["diff", `HEAD...${branch}`], cwd)).trim();
     rendered.push(
-      diff.length > 0
-        ? `<worker branch="${branch}" conversation="${child.conversation}">\n<diff>\n\`\`\`\n${diff}\n\`\`\`\n</diff>\n</worker>`
-        : `<worker branch="${branch}" conversation="${child.conversation}">\n<answer>\n${child.answer ?? `Worker ${child.status}.`}\n</answer>\n</worker>`,
+      [
+        `<worker branch="${branch}" conversation="${child.conversation}">`,
+        task,
+        report,
+        ...(diff.length > 0 ? [`<diff>\n\`\`\`\n${diff}\n\`\`\`\n</diff>`] : []),
+        "</worker>",
+      ].join("\n"),
     );
   }
   return [
@@ -415,7 +425,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
   const DelegateImplementation = defineTool({
     name: "delegate_implementation",
     description:
-      "Start an implementation worker in its own git worktree and fresh conversation. Use this by default for implementation rather than editing the current checkout. This call only starts the worker; it does not return the worker's result. After launching all independent workers for the current wave, end this run immediately. Do not implement the delegated task locally, wait, or poll. A separate successor conversation receives the children's diffs and results after they settle; you will not resume to collect them.",
+      "Start an implementation worker in its own git worktree and fresh conversation. Use this by default for implementation rather than editing the current checkout. This call only starts the worker; it does not return the worker's result. After launching the independent children for this wave, end this run with your final assistant message as a self-contained handoff to a successor. It receives the handoff and children's tasks, diffs, and reports without your transcript; you do not resume to collect results. Do not implement the delegated task locally, wait, or poll.",
     parameters: obj({
       name: str({
         pattern: WORKER_NAME.source,
@@ -443,7 +453,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
         output: [
           {
             type: "text",
-            text: `Started worker task #${taskId}. End this run; a separate successor conversation will receive its diff and result.`,
+            text: `Started worker task #${taskId}. After launching this wave, end this run with your final assistant message as the successor handoff (see <handoff>). The successor receives it with child results, without your transcript.`,
           },
         ],
       };
@@ -453,7 +463,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
   const DelegateResearch = defineTool({
     name: "delegate_research",
     description:
-      "Start a researcher in a fresh conversation to investigate and report findings without changing code. Use this for non-trivial research benefiting from isolated context or parallel investigation. This call only starts the researcher; it does not return findings. After launching all independent researchers for the current wave, end this run immediately. Do not duplicate the research locally, wait, or poll for results. A separate successor conversation receives the findings after the children settle; you will not resume to collect them.",
+      "Start a researcher in a fresh conversation to investigate and report findings without changing code. Use this for non-trivial research benefiting from isolated context or parallel investigation. This call only starts the researcher; it does not return findings. After launching the independent children for this wave, end this run with your final assistant message as a self-contained handoff to a successor. It receives the handoff and children's tasks and findings without your transcript; you do not resume to collect results. Do not duplicate the research locally, wait, or poll.",
     parameters: obj({
       prompt: str({
         description:
@@ -474,7 +484,7 @@ function childTools(git: Git, taskDefinition: ConversationTaskDefinition) {
         output: [
           {
             type: "text",
-            text: `Started researcher task #${taskId}. End this run; a separate successor conversation will receive its findings.`,
+            text: `Started researcher task #${taskId}. After launching this wave, end this run with your final assistant message as the successor handoff (see <handoff>). The successor receives it with child results, without your transcript.`,
           },
         ],
       };
