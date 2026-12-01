@@ -46,7 +46,7 @@ import type { Hono } from "hono";
 import { Agents } from "./agents.ts";
 import { api } from "./api.ts";
 import { FileCredentialStore } from "./auth.ts";
-import { authFile, dataDir, port, sessionFile } from "./config.ts";
+import { authFile, bind, dataDir, port, sessionFile } from "./config.ts";
 import { targetCwd } from "./cwd.ts";
 import type { Target } from "./defaults.ts";
 import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
@@ -86,7 +86,7 @@ export type HostOptions = {
   readonly storage: Storage;
   readonly extensions: readonly Extension[];
   readonly port: number;
-  /** The interface the server listens on: `KEY_BIND`, loopback by default. */
+  /** The interface the server listens on: `KEY_BIND`, every interface by default. */
   readonly hostname: string;
   /** The declared mounts every conversation's sandbox gets. */
   readonly manifest: SandboxManifest;
@@ -103,7 +103,7 @@ export async function production(): Promise<HostOptions> {
     storage: await openNodeSqliteStorage(sessionFile()),
     extensions: [CodingTools, keySystem(git), Agents],
     port: port(),
-    hostname: process.env.KEY_BIND ?? "127.0.0.1",
+    hostname: bind(),
   };
 }
 
@@ -625,6 +625,8 @@ function forest<T extends ContextConversation>(
 async function branchOf(cwd: string | undefined): Promise<string | undefined> {
   if (cwd === undefined) return undefined;
   return (
-    await answer(["-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"], process.cwd())
-  )?.trim() || undefined;
+    (
+      await answer(["-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"], process.cwd())
+    )?.trim() || undefined
+  );
 }

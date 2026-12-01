@@ -32,7 +32,7 @@ Key needs Node 22.19+, pnpm, and bubblewrap.
 
 ```sh
 pnpm add -g @resolveworks/key
-key serve    # own the session and serve the graph
+key host     # own the session and serve the graph
 key          # connect the client from another terminal
 ```
 
@@ -44,7 +44,7 @@ XDG base directory spec:
 | `XDG_CONFIG_HOME` | `~/.config`                  | `key/auth.json` and `key/sandbox.json`                              |
 | `XDG_DATA_HOME`   | `~/.local/share`             | `key/session.sqlite` and `key/worktrees/`                           |
 | `KEY_PORT`        | `7317`                       | the host's port; the client follows unless `KEY_HOST` names another |
-| `KEY_BIND`        | `127.0.0.1`                  | the host's interface                                                |
+| `KEY_BIND`        | `0.0.0.0`                    | the interface the host listens on, every one by default             |
 | `KEY_HOST`        | `http://127.0.0.1:$KEY_PORT` | the client's host                                                   |
 
 ### Recall
@@ -71,7 +71,7 @@ mounted in `sandbox.json`. Workers write their assigned checkout; researchers re
 Description=Key host
 
 [Service]
-ExecStart=%h/.local/share/pnpm/bin/key serve
+ExecStart=%h/.local/share/pnpm/bin/key host
 Restart=on-failure
 
 [Install]
@@ -88,7 +88,7 @@ From a checkout:
 
 ```sh
 pnpm install
-pnpm serve
+pnpm host
 ```
 
 In another terminal, connect the client:
@@ -97,7 +97,7 @@ In another terminal, connect the client:
 pnpm client
 ```
 
-`pnpm build` compiles the published artifact into `dist/`; `pnpm serve` and `pnpm client` run the
+`pnpm build` compiles the published artifact into `dist/`; `pnpm host` and `pnpm client` run the
 source directly.
 
 ```sh

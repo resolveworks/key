@@ -38,7 +38,12 @@ export function worktreesDir(): string {
   return join(dataDir(), "worktrees");
 }
 
-/** The port `key serve` binds; the client agrees unless `KEY_HOST` names another. */
+/** The port `key host` binds; the client agrees unless `KEY_HOST` names another. */
 export function port(): number {
   return Number(process.env.KEY_PORT || DEFAULT_PORT);
+}
+
+/** The interface `key host` binds: every one unless `KEY_BIND` narrows it. */
+export function bind(): string {
+  return process.env.KEY_BIND ?? "0.0.0.0";
 }

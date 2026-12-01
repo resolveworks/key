@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   authFile,
+  bind,
   configDir,
   dataDir,
   port,
@@ -44,5 +45,12 @@ describe("key paths", () => {
   test("KEY_PORT names the port", () => {
     vi.stubEnv("KEY_PORT", "7318");
     expect(port()).toBe(7318);
+  });
+
+  test("the host listens on every interface, unless KEY_BIND names one", () => {
+    vi.stubEnv("KEY_BIND", undefined);
+    expect(bind()).toBe("0.0.0.0");
+    vi.stubEnv("KEY_BIND", "127.0.0.1");
+    expect(bind()).toBe("127.0.0.1");
   });
 });

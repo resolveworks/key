@@ -9,7 +9,7 @@ const base = process.env.KEY_HOST ?? `http://127.0.0.1:${port()}`;
 const usage = `usage: key [command] [args...]
 
   client           chat with a running host: start trajectories, stream them, browse past ones
-  serve            own the session and serve the graph
+  host             own the session and serve the graph
 
   -h, --help       this
 `;
@@ -35,8 +35,8 @@ async function main(): Promise<void> {
   }
 
   switch (command ?? "client") {
-    case "serve":
-      await serve();
+    case "host":
+      await host();
       break;
     case "client":
       await open(base);
@@ -46,13 +46,13 @@ async function main(): Promise<void> {
   }
 }
 
-async function serve(): Promise<void> {
-  const host = new Host(await production());
-  await host.open();
-  await host.listen();
+async function host(): Promise<void> {
+  const server = new Host(await production());
+  await server.open();
+  await server.listen();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      void host.close().then(
+      void server.close().then(
         () => process.exit(0),
         (error: unknown) => {
           console.error(error);
