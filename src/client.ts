@@ -38,7 +38,7 @@ import type { api } from "./api.ts";
 import type { Target } from "./defaults.ts";
 import type { FilterList } from "./filter-list.ts";
 import { dot, Footer, type Stats } from "./footer.ts";
-import type { Summary } from "./host.ts";
+import type { Role, Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
@@ -744,9 +744,22 @@ export function rows(summaries: readonly Summary[]): SelectItem[] {
   });
 }
 
-/** The mark that opens a row: its depth, its dot, and the bang of a stop no one has looked at. */
-function mark({ depth, streaming, attention }: Summary): string {
-  return `${"  ".repeat(depth)}${dot(streaming)} ${attention ? style.warning("!") : " "}`;
+/** What a delegated conversation wears ahead of its title: a worker writes the change, a researcher
+ * reads for the answer. A kickoff and the successor deciding after its children coordinate the
+ * cascade, and no glyph may claim they implement or investigate: theirs is the blank that keeps
+ * every title in one column. */
+const roleGlyphs: Record<Role, string> = {
+  kickoff: " ",
+  successor: " ",
+  worker: style.dim("✎"),
+  researcher: style.dim("✦"),
+};
+
+/** The mark that opens a row: its depth, its dot, the bang of a stop no one has looked at, and the
+ * glyph of what the conversation is. */
+function mark({ depth, streaming, attention, role }: Summary): string {
+  const state = `${dot(streaming)} ${attention ? style.warning("!") : " "}`;
+  return `${"  ".repeat(depth)}${state} ${roleGlyphs[role]}`;
 }
 
 /** The places that need a human as a ring: a drafted composer first, then the attention

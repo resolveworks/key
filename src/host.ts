@@ -107,12 +107,19 @@ export async function production(): Promise<HostOptions> {
   };
 }
 
+/** What a conversation is in its cascade: the kickoff a human started, or the run a conversation's
+ * task continues it with — an implementation, a research question, or the successor deciding after
+ * its children. */
+export type Role = "kickoff" | ConversationTaskInput["kind"];
+
 /** One line in the transcript picker: a conversation, what the row calls it, and where it runs. */
 export type Summary = {
   readonly id: number;
   /** What the row calls it: a kickoff's and a researcher's first prompt line, a worker's name, and
    * a successor's — the cascade's question, as its head row asks it. */
   readonly title: string;
+  /** What it is: the task role its conversation was minted for, never guessed from its title. */
+  readonly role: Role;
   /** The directory this conversation runs in, unset until the conversation is configured. */
   readonly cwd?: string;
   /** Steps below the conversation whose task created this one: 0 for a cascade's kickoff. */
@@ -495,6 +502,7 @@ export class Host {
         detail.push({
           id,
           owner,
+          role: input?.kind ?? "kickoff",
           title,
           cwd: (await tx.doc(AgentDoc, id as ConversationId)).cwd,
           streaming: live.run !== undefined,
@@ -539,7 +547,7 @@ export class Host {
       /** A cascade's question: the title of its head row, which names every successor in the block. */
       let question: string | undefined;
       const summaries = forest(detail).map((conversation) => {
-        const { id, depth, cwd, streaming } = conversation;
+        const { id, depth, cwd, streaming, role } = conversation;
         if (depth === 0) question = conversation.title;
         const title = conversation.title ?? question;
         if (title === undefined) throw new Error(`conversation #${id} has no cascade question`);
@@ -548,7 +556,7 @@ export class Host {
           seen.add(id);
           changed = true;
         } else if (!stoppedHere && seen.delete(id)) changed = true;
-        return { id, title, cwd, depth, streaming, attention: stoppedHere && !seen.has(id) };
+        return { id, title, role, cwd, depth, streaming, attention: stoppedHere && !seen.has(id) };
       });
       if (changed) seenDoc.seen = [...seen];
       return summaries;
@@ -580,6 +588,7 @@ type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
 
 /** The same conversation with what its run, its opening prompt, and its documents say. */
 type ListedConversation = ContextConversation & {
+  readonly role: Role;
   /** What the row calls it; a successor's is its cascade's question, known only once the list is
    * in display order. */
   readonly title: string | undefined;

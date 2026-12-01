@@ -393,6 +393,7 @@ describe("host", () => {
       {
         id,
         title: "say hello",
+        role: "kickoff",
         cwd: cwd,
         depth: 0,
         streaming: false,
@@ -429,6 +430,7 @@ describe("host", () => {
       {
         id,
         title: "say hello",
+        role: "kickoff",
         cwd: cwd,
         depth: 0,
         streaming: true,
@@ -613,11 +615,12 @@ describe("host", () => {
     const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
     await list.close();
 
-    // A kickoff is its question, a worker its name, and a successor continues the question.
-    expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
-      { title: "kick off", depth: 0 },
-      { title: "a", depth: 1 },
-      { title: "kick off", depth: 1 },
+    // A kickoff is its question, a worker its name, and a successor continues the question; the
+    // role each row wears comes from the task that minted its conversation, not from its title.
+    expect(listed.map(({ title, depth, role }) => ({ title, depth, role }))).toEqual([
+      { title: "kick off", depth: 0, role: "kickoff" },
+      { title: "a", depth: 1, role: "worker" },
+      { title: "kick off", depth: 1, role: "successor" },
     ]);
     // The child's conversation lists beneath its kickoff.
     expect(listed[1].id).toBeGreaterThan(listed[0].id);
@@ -646,11 +649,12 @@ describe("host", () => {
     );
     await list.close();
 
-    // The successor carries the cascade's question, not the child that fed it.
-    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
-      { title: "research the list", attention: false },
-      { title: "does SelectList paint descriptions?", attention: false },
-      { title: "research the list", attention: true },
+    // The successor carries the cascade's question, not the child that fed it — and it wears the
+    // successor's role, so no row reads as the researcher it received.
+    expect(listed.map(({ title, attention, role }) => ({ title, attention, role }))).toEqual([
+      { title: "research the list", attention: false, role: "kickoff" },
+      { title: "does SelectList paint descriptions?", attention: false, role: "researcher" },
+      { title: "research the list", attention: true, role: "successor" },
     ]);
     // A researcher reads where its kickoff runs; only a worker gets a worktree of its own.
     expect(listed[1].cwd).toBe(cwd);

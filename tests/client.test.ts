@@ -10,6 +10,7 @@ import { style } from "../src/theme.ts";
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
   title: `task ${id}`,
+  role: "kickoff",
   cwd: "/key/repo",
   depth,
   streaming,
@@ -20,6 +21,7 @@ const summary = (id: number, attention: boolean, depth = 0, streaming = false): 
  * worktree its name minted — elsewhere than the checkout it was cut from. */
 const child = (id: number, name: string, attention = false): Summary => ({
   ...summary(id, attention, 1),
+  role: "worker",
   title: name,
   cwd: `/key/worktrees/${name}`,
 });
@@ -127,6 +129,8 @@ describe("stepList", () => {
 
 describe("rows", () => {
   const warning = style.warning("!");
+  const worker = style.dim("✎");
+  const researcher = style.dim("✦");
   const labels = (listed: readonly Summary[]) => rows(listed).map(({ label }) => label);
   /** The column a row's title starts in, styles aside. */
   const start = (label: string, title: string): number =>
@@ -135,7 +139,7 @@ describe("rows", () => {
   test("a row is one line — place, mark, title — with no id and no description column", () => {
     const listed = [{ ...summary(1234, false), title: "rework the /list rows" }];
     expect(rows(listed)).toEqual([
-      { value: "1234", label: `${style.dim("repo")}  ${dot(false)}   rework the /list rows` },
+      { value: "1234", label: `${style.dim("repo")}  ${dot(false)}     rework the /list rows` },
     ]);
     // The id is an internal counter: no row spells it.
     expect(labels(listed).some((label) => label.includes("1234"))).toBe(false);
@@ -147,9 +151,9 @@ describe("rows", () => {
       { ...child(10, "list-rows"), title: "does SelectList paint descriptions?" },
     ];
     expect(labels(listed)).toEqual([
-      `${style.dim("repo")}  ${dot(false)}   rework the /list rows`,
+      `${style.dim("repo")}  ${dot(false)}     rework the /list rows`,
       // The place column (4 + its gap) and the depth indent, so the titles line up.
-      `        ${dot(false)}   does SelectList paint descriptions?`,
+      `        ${dot(false)}   ${worker} does SelectList paint descriptions?`,
     ]);
     // A child's own directory is its worktree, and appears nowhere in the list.
     expect(labels(listed).some((label) => label.includes("worktrees"))).toBe(false);
@@ -163,17 +167,17 @@ describe("rows", () => {
       child(2, "fix"),
     ];
     expect(labels(listed)).toEqual([
-      `${style.dim("elsewhere")}  ${dot(false)}   the newer`,
-      `${" ".repeat(11)}  ${dot(false)}   late`,
-      `${style.dim("elsewhere")}  ${dot(false)}   the older`,
-      `${" ".repeat(11)}  ${dot(false)}   fix`,
+      `${style.dim("elsewhere")}  ${dot(false)}     the newer`,
+      `${" ".repeat(11)}  ${dot(false)}   ${worker} late`,
+      `${style.dim("elsewhere")}  ${dot(false)}     the older`,
+      `${" ".repeat(11)}  ${dot(false)}   ${worker} fix`,
     ]);
   });
 
   test("a place is a directory's own name, however long the path above it", () => {
     const cwd = join(homedir(), "Projects/key");
     expect(labels([{ ...summary(1, false), cwd }])).toEqual([
-      `${style.dim("key")}  ${dot(false)}   task 1`,
+      `${style.dim("key")}  ${dot(false)}     task 1`,
     ]);
   });
 
@@ -183,7 +187,7 @@ describe("rows", () => {
       { ...summary(3, false), cwd: "/key/repo", title: "the older" },
     ];
     const drawn = labels(listed);
-    expect(drawn[1]).toBe(`${style.dim("repo".padEnd(9))}  ${dot(false)}   the older`);
+    expect(drawn[1]).toBe(`${style.dim("repo".padEnd(9))}  ${dot(false)}     the older`);
     expect(start(drawn[0], "the newer")).toBe(start(drawn[1], "the older"));
   });
 
@@ -191,16 +195,58 @@ describe("rows", () => {
     const head = summary(1, false);
     const quiet = labels([head, { ...summary(6, false, 1, true), title: "quiet" }])[1];
     const asked = labels([head, { ...summary(7, true, 1, true), title: "asked" }])[1];
-    expect(quiet).toBe(`        ${dot(true)}   quiet`);
-    expect(asked).toBe(`        ${dot(true)} ${warning} asked`);
+    expect(quiet).toBe(`        ${dot(true)}     quiet`);
+    expect(asked).toBe(`        ${dot(true)} ${warning}   asked`);
     expect(start(quiet, "quiet")).toBe(start(asked, "asked"));
     // Deeper rows indent their mark, and only their mark.
     const deep = labels([head, { ...summary(8, false, 2), title: "deep" }])[1];
-    expect(deep).toBe(`${" ".repeat(10)}${dot(false)}   deep`);
+    expect(deep).toBe(`${" ".repeat(10)}${dot(false)}     deep`);
+  });
+
+  test("a worker wears a pencil and a researcher a star, ahead of the title", () => {
+    // The glyph is the role the host assigned, never something a title suggests: a worker named
+    // after an investigation is still a worker, and a researcher asked a question is a researcher.
+    const listed: readonly Summary[] = [
+      { ...summary(1, false, 1), role: "worker", title: "investigate-the-list" },
+      { ...summary(2, false, 1), role: "researcher", title: "does SelectList paint descriptions?" },
+    ];
+    expect(labels(listed)).toEqual([
+      `  ${dot(false)}   ${worker} investigate-the-list`,
+      `  ${dot(false)}   ${researcher} does SelectList paint descriptions?`,
+    ]);
+  });
+
+  test("a kickoff and a successor wear no glyph, and the titles still line up", () => {
+    // Only a delegation says what a conversation is for; a kickoff and the successor deciding after
+    // its children coordinate, so a mark there would claim work they were not started for.
+    const listed: readonly Summary[] = [
+      { ...summary(1, false), title: "kick off" },
+      { ...child(2, "list-rows"), title: "list-rows" },
+      { ...summary(3, false, 1), role: "successor", title: "kick off" },
+    ];
+    const drawn = labels(listed);
+    expect(drawn).toEqual([
+      `${style.dim("repo")}  ${dot(false)}     kick off`,
+      `        ${dot(false)}   ${worker} list-rows`,
+      `        ${dot(false)}     kick off`,
+    ]);
+    // The blank glyph keeps every title at its depth in the role column the worker's pencil opens.
+    expect(start(drawn[2], "kick off")).toBe(start(drawn[1], "list-rows"));
+  });
+
+  test("a delegated row keeps its streaming dot and its bang", () => {
+    const head = summary(1, false);
+    const listed: readonly Summary[] = [
+      head,
+      { ...summary(2, true, 1, true), role: "researcher", title: "asked" },
+    ];
+    expect(labels(listed)[1]).toBe(`        ${dot(true)} ${warning} ${researcher} asked`);
   });
 
   test("while no head has a directory, no place column and no gap precede the mark", () => {
-    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual([`${dot(false)}   task 1`]);
+    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual([
+      `${dot(false)}     task 1`,
+    ]);
   });
 
   test("an empty list is no rows at all", () => {
