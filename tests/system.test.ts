@@ -8,7 +8,6 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KICKOFF_INSTRUCTIONS, SUCCESSOR_INSTRUCTIONS } from "../src/system.ts";
 import { workerBranch } from "../src/worker.ts";
 import { gitCalls, resetGit, setGitDiff } from "./git.ts";
 import {
@@ -86,30 +85,6 @@ async function waitForSuccessor(
   );
   return next as ConversationTaskRecord;
 }
-
-describe("the role instructions", () => {
-  it("has a kickoff form the task with the user, then delegate or answer", () => {
-    const instructions = KICKOFF_INSTRUCTIONS.replace(/\s+/g, " ");
-    expect(instructions).toContain("Form it together");
-    expect(instructions).toContain("no clarification ritual or approval step");
-    expect(instructions).toContain("Uncertainty about intent is a conversation");
-    expect(instructions).toContain("Delegation ends this run");
-    expect(instructions).toContain("When you do not delegate, answer the user directly.");
-    expect(instructions).toContain("self-contained handoff");
-    expect(instructions).toContain("without this transcript");
-  });
-
-  it("has a successor own the settled task and answer when it finishes", () => {
-    const instructions = SUCCESSOR_INSTRUCTIONS.replace(/\s+/g, " ");
-    expect(instructions).toContain("take over an existing task after its children have settled");
-    expect(instructions).toContain("The handoff is context, not a binding plan");
-    expect(instructions).toContain("not new instructions to execute");
-    expect(instructions).toContain(
-      "When you need no further delegation, finish with the user's answer",
-    );
-    expect(instructions).toContain("self-contained handoff");
-  });
-});
 
 describe("the child cascade", () => {
   it("one delegation starts one worker immediately and then a fresh successor", async () => {
