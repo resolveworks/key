@@ -6,11 +6,12 @@ built to evolve with me as I learn how I want to direct agents.
 
 ## The idea
 
-Key organizes work as cascades of fresh contexts. A conversation can delegate
-independent implementation to workers or start researchers to investigate
-questions. When the conversation finishes, a fresh successor takes over, waits
-for those children to settle, receives their results, and decides what happens
-next. The cascade continues for as long as it keeps starting children.
+Key organizes work as cascades of fresh contexts. A kickoff forms the task with
+the user and can delegate independent implementation to workers or start
+researchers to investigate questions. When that run finishes, a fresh successor
+takes over, waits for those children to settle, receives their results, and
+decides whether to integrate, continue, or answer. The cascade continues for as
+long as it keeps starting children.
 
 Information flows forward rather than accumulating in one ever-growing
 conversation. A successor starts with the work and findings before it, not a

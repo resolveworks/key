@@ -16,7 +16,7 @@ import { dataDir } from "../src/config.ts";
 import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
-import { CONVERSATION_INSTRUCTIONS } from "../src/system.ts";
+import { KICKOFF_INSTRUCTIONS, SUCCESSOR_INSTRUCTIONS } from "../src/system.ts";
 import {
   hostSetup,
   openHost,
@@ -277,6 +277,35 @@ describe("host", () => {
     expect((await agentOf(idOf(listed, "kick off")))?.thinkingLevel).toBe("low");
     expect((await agentOf(idOf(listed, "a")))?.thinkingLevel).toBe("minimal");
     expect((await agentOf(heirOf(listed).id))?.thinkingLevel).toBe("low");
+  });
+
+  test("a kickoff and its successor run with their own instructions", async () => {
+    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+    const list = await openList();
+    await runId("kick off");
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
+    await list.close();
+
+    const kickoff = idOf(listed, "kick off");
+    const successor = heirOf(listed).id;
+    expect((await agentOf(kickoff))?.instructions).toBe(KICKOFF_INSTRUCTIONS);
+    expect((await agentOf(successor))?.instructions).toBe(SUCCESSOR_INSTRUCTIONS);
+
+    const rendered = (records: readonly EntryRecord[]): string =>
+      records
+        .flatMap((entry) => entry.model ?? [])
+        .flatMap((message) => {
+          if (message.role !== "system") return [];
+          const instructions = message.sections?.instructions;
+          return typeof instructions === "string" ? [instructions] : [];
+        })
+        .join("\n");
+    const kickoffPrompt = rendered(await answered(kickoff, "a is on its way"));
+    const successorPrompt = rendered(await answered(successor, "summed"));
+    expect(kickoffPrompt).toContain(KICKOFF_INSTRUCTIONS.trim());
+    expect(successorPrompt).toContain(SUCCESSOR_INSTRUCTIONS.trim());
+    expect(successorPrompt).not.toContain(KICKOFF_INSTRUCTIONS.trim());
   });
 
   test("the thinking defaults are clamped to each conversation's model", async () => {
@@ -564,7 +593,7 @@ describe("host", () => {
       model: { provider: "deepseek", modelId: "deepseek-flash" },
       cwd: cwd,
       thinkingLevel: "high",
-      instructions: CONVERSATION_INSTRUCTIONS,
+      instructions: KICKOFF_INSTRUCTIONS,
     });
     await watch.stop();
 

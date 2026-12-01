@@ -55,9 +55,9 @@ import { LoginSession, type ProviderInfo } from "./login.ts";
 import { type ModelDefaults, ModelDefaultsDoc, type ModelInfo } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
 import {
-  CONVERSATION_INSTRUCTIONS,
   CONVERSATION_TASK,
   type ConversationTaskInput,
+  KICKOFF_INSTRUCTIONS,
   keySystem,
   RESEARCHER_INSTRUCTIONS,
 } from "./system.ts";
@@ -403,7 +403,7 @@ export class Host {
           model: ref,
           cwd,
           thinkingLevel: clampThinkingLevel(this.#model(ref), level),
-          instructions: CONVERSATION_INSTRUCTIONS,
+          instructions: KICKOFF_INSTRUCTIONS,
         },
       },
       context,
