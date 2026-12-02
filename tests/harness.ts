@@ -103,6 +103,9 @@ export class ReopenableStorage extends MemoryStorage {
 /** A host's sandbox: these tests never run the daemon, so it declares nothing. */
 const sandbox = { mount: [], env: {} };
 
+/** The model a host test sets for every role: the faux provider's reasoning model. */
+const flash = { provider: "deepseek", modelId: "deepseek-flash" } as const;
+
 /** What one host process runs on: the models it serves and the storage it keeps. */
 export type HostSetup = {
   readonly models: Models;
@@ -137,7 +140,7 @@ export async function openHost(
   await host.open();
   if (options.defaults ?? true) {
     for (const role of ROLES)
-      await host.setRoleModels(role, { scope: [{ ...MODEL }], default: { ...MODEL } });
+      await host.setRoleModels(role, { scope: [{ ...flash }], default: { ...flash } });
   }
   return host;
 }
