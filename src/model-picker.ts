@@ -1,111 +1,157 @@
-// The model picker: one selective list over the configured providers' models, the two defaults
-// in view, tab between them.
+// The model picker: the models a conversation may run, the one it runs now, and the role default
+// saving that choice would write.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import {
   Container,
   type Focusable,
+  fuzzyFilter,
   getKeybindings,
+  Input,
+  matchesKey,
+  SelectList,
   Spacer,
   Text,
   type TUI,
 } from "@earendil-works/pi-tui";
-import type { Target } from "./defaults.ts";
-import { FilterList } from "./filter-list.ts";
-import type { ModelDefaults, ModelInfo } from "./models.ts";
-import { Targets } from "./targets.ts";
+import { type ModelInfo, modelKey, modelName, type Role, roleLabel } from "./models.ts";
+import { LAYOUT, selectTheme, style } from "./theme.ts";
 
-const key = (provider: string, id: string): string => `${provider}\u0000${id}`;
+const MAX_VISIBLE = 12;
 
 const ref = (model: ModelInfo): ModelRef => ({ provider: model.provider, modelId: model.id });
 
-const showModel = (model: ModelRef | undefined): string =>
-  model === undefined ? "(unset)" : `${model.provider}/${model.modelId}`;
-
-const searchText = ({ id, provider, name }: ModelInfo): string =>
-  `${provider} ${provider}/${id} ${provider} ${id}${name === "" ? "" : ` ${name}`}`;
+const searchText = ({ provider, id, name }: ModelInfo): string => `${provider}/${id} ${name}`;
 
 const label = (model: ModelInfo): string => {
   const name = model.name === "" || model.name === model.id ? "" : ` (${model.name})`;
-  return `${model.id}${name} [${model.provider}]`;
+  return `${modelName(ref(model))}${name}`;
+};
+
+type ModelPickerOptions = {
+  readonly models: readonly ModelInfo[];
+  readonly current: ModelRef;
+  readonly role: Role;
+  readonly default: ModelRef | undefined;
+  readonly onSelect: (model: ModelInfo, saveDefault: boolean) => void;
+  readonly onCancel: () => void;
 };
 
 export class ModelPicker extends Container implements Focusable {
   readonly capturesViewportInput = true;
 
-  #targets: Targets<ModelRef>;
+  #tui: TUI;
   #models: readonly ModelInfo[];
+  #onSelect: (model: ModelInfo, saveDefault: boolean) => void;
+  #onCancel: () => void;
+  #search: Input;
   #header = new Text("", 0, 0);
   #hint = new Text("", 0, 0);
-  #list: FilterList<ModelInfo>;
+  #listContainer = new Container();
+  #list: SelectList | undefined;
+  #filtered: readonly ModelInfo[] = [];
+  #selectedKey: string;
 
-  constructor(
-    tui: TUI,
-    models: readonly ModelInfo[],
-    defaults: ModelDefaults,
-    target: Target,
-    onSelect: (target: Target, model: ModelInfo) => void,
-    onCancel: () => void,
-  ) {
+  constructor(tui: TUI, options: ModelPickerOptions) {
     super();
-    this.#models = models;
-    this.#targets = new Targets(defaults, target, showModel);
-    this.#list = new FilterList(tui, {
-      keyOf: (model) => key(model.provider, model.id),
-      item: (model) => ({ label: label(model) }),
-      search: searchText,
-      empty: (query) =>
-        query === ""
-          ? "no models from configured providers · /login adds one"
-          : "no matching models",
+    const currentKey = modelKey(options.current);
+    if (!options.models.some((model) => modelKey(ref(model)) === currentKey))
+      throw new Error(
+        `current model ${modelName(options.current)} is not in the ${roleLabel(options.role)} model scope`,
+      );
+    this.#tui = tui;
+    this.#models = options.models;
+    this.#onSelect = options.onSelect;
+    this.#onCancel = options.onCancel;
+    this.#selectedKey = currentKey;
+    this.#search = new Input({
+      prompt: "  filter ",
       placeholder: "type to narrow",
-      onSelect: (model) => onSelect(this.#targets.target, model),
-      onCancel,
+      placeholderStyle: style.dim,
     });
+    const saved =
+      options.default === undefined
+        ? style.dim("(unset)")
+        : style.accent(modelName(options.default));
+    this.#header.setText(
+      `${style.muted("role")} ${style.accent(roleLabel(options.role))}  ${style.muted("current")} ${style.accent(modelName(options.current))}  ${style.muted("default")} ${saved}`,
+    );
+    this.#hint.setText(
+      style.muted("enter switches · ctrl+s switches and saves default · esc closes"),
+    );
     this.addChild(new Spacer(1));
     this.addChild(this.#header);
-    this.addChild(this.#list);
+    this.addChild(this.#search);
+    this.addChild(new Spacer(1));
+    this.addChild(this.#listContainer);
     this.addChild(new Spacer(1));
     this.addChild(this.#hint);
     this.#refresh();
   }
 
   get focused(): boolean {
-    return this.#list.focused;
+    return this.#search.focused;
   }
 
   set focused(value: boolean) {
-    this.#list.focused = value;
-  }
-
-  /** Reflect a saved default in place, so one `/model` can set both without closing. */
-  setDefault(target: Target, model: ModelInfo): void {
-    this.#targets.set(target, ref(model));
-    this.#list.select(key(model.provider, model.id));
-    this.#refresh();
+    this.#search.focused = value;
   }
 
   handleInput(data: string): void {
-    if (getKeybindings().matches(data, "tui.input.tab")) {
-      this.#targets.toggle();
-      this.#list.select(undefined);
-      this.#refresh();
+    if (matchesKey(data, "ctrl+s")) {
+      const selected = this.#list?.getSelectedItem();
+      if (selected !== null && selected !== undefined) this.#choose(selected.value, true);
       return;
     }
-    this.#list.handleInput(data);
+    const kb = getKeybindings();
+    if (
+      kb.matches(data, "tui.select.up") ||
+      kb.matches(data, "tui.select.down") ||
+      kb.matches(data, "tui.select.pageUp") ||
+      kb.matches(data, "tui.select.pageDown") ||
+      kb.matches(data, "tui.select.confirm") ||
+      kb.matches(data, "tui.select.cancel")
+    ) {
+      this.#list?.handleInput(data);
+      return;
+    }
+    this.#search.handleInput(data);
+    this.#refresh();
+  }
+
+  #choose(key: string, saveDefault: boolean): void {
+    const model = this.#filtered.find((candidate) => modelKey(ref(candidate)) === key);
+    if (model === undefined) throw new Error(`no model in the filtered scope for ${key}`);
+    this.#onSelect(model, saveDefault);
   }
 
   #refresh(): void {
-    this.#header.setText(this.#targets.header());
-    this.#hint.setText(this.#targets.hint("configured providers only"));
-    const current = this.#targets.current;
-    const currentKey = current === undefined ? undefined : key(current.provider, current.modelId);
-    // The target's default first, then by provider: the same shape pi's picker uses.
-    const rank = (model: ModelInfo) => (key(model.provider, model.id) === currentKey ? 1 : 0);
-    const sorted = [...this.#models].sort(
-      (a, b) =>
-        rank(b) - rank(a) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id),
+    const query = this.#search.getValue().trim();
+    this.#filtered =
+      query === "" ? this.#models : fuzzyFilter([...this.#models], query, searchText);
+    const list = new SelectList(
+      this.#filtered.map((model) => ({ value: modelKey(ref(model)), label: label(model) })),
+      MAX_VISIBLE,
+      selectTheme,
+      LAYOUT,
     );
-    this.#list.rebuild(sorted);
+    const index = Math.max(
+      this.#filtered.findIndex((model) => modelKey(ref(model)) === this.#selectedKey),
+      0,
+    );
+    list.setSelectedIndex(index);
+    list.onSelectionChange = (item) => {
+      this.#selectedKey = item.value;
+    };
+    list.onSelect = (item) => this.#choose(item.value, false);
+    list.onCancel = this.#onCancel;
+    this.#list = list;
+    const selected = this.#filtered[index];
+    if (selected !== undefined) this.#selectedKey = modelKey(ref(selected));
+    this.#listContainer.clear();
+    this.#listContainer.addChild(
+      this.#filtered.length === 0 ? new Text(style.dim("  no matching models"), 0, 0) : list,
+    );
+    this.#tui.requestRender();
   }
 }

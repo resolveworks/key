@@ -1,11 +1,12 @@
-// The two pickers as behaviour: the header naming both defaults, the hint following a tab, enter
-// handing the current target its item, escape leaving, and a saved default landing in place.
+// The pickers as behaviour: the model picker's scoped choice and role default, the thinking
+// picker's target tabs, and escape leaving either.
 
+import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { Target } from "../src/defaults.ts";
 import { ModelPicker } from "../src/model-picker.ts";
-import type { ModelDefaults, ModelInfo } from "../src/models.ts";
+import type { ModelInfo, Role } from "../src/models.ts";
 import { THINKING_LEVELS, type ThinkingDefaults } from "../src/thinking.ts";
 import { ThinkingPicker } from "../src/thinking-picker.ts";
 
@@ -16,6 +17,7 @@ const TAB = "\t";
 const ENTER = "\r";
 const ESCAPE = "\x1b";
 const DOWN = "\x1b[B";
+const CTRL_S = "\x13";
 
 /** What a picker draws, styles aside. */
 const drawn = (picker: { render(width: number): readonly string[] }): string =>
@@ -28,7 +30,7 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   contextWindow: 4096,
 });
 
-/** Two providers' models, in no order of their own: the list sorts them. */
+/** One scope in the caller's order: the picker keeps it. */
 const models = [
   model("deepseek", "flash"),
   model("anthropic", "sonnet"),
@@ -36,81 +38,104 @@ const models = [
 ];
 
 const pro = { provider: "deepseek", modelId: "pro" };
+const sonnet = { provider: "anthropic", modelId: "sonnet" };
 
 describe("ModelPicker", () => {
-  const open = (
-    defaults: ModelDefaults = {},
-    target: Target = "conversation",
-    list: readonly ModelInfo[] = models,
-  ) => {
+  const open = ({
+    current = pro,
+    role = "root",
+    default: saved,
+    list = models,
+  }: {
+    readonly current?: ModelRef;
+    readonly role?: Role;
+    readonly default?: ModelRef;
+    readonly list?: readonly ModelInfo[];
+  } = {}) => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
-    const picker = new ModelPicker(tui, list, defaults, target, onSelect, onCancel);
+    const picker = new ModelPicker(tui, {
+      models: list,
+      current,
+      role,
+      default: saved,
+      onSelect,
+      onCancel,
+    });
     return { picker, onSelect, onCancel };
   };
 
-  test("the header names both defaults, the hint the target being set", () => {
-    const screen = drawn(open({ conversation: pro }).picker);
-    expect(screen).toContain("conversations deepseek/pro");
-    expect(screen).toContain("children (unset)");
-    expect(screen).toContain("→ conversations");
-    expect(screen).toContain("configured providers only");
+  const rows = (picker: { render(width: number): readonly string[] }): string[] =>
+    picker
+      .render(100)
+      .map((line) => stripTerminalSequences(line).trimStart())
+      .filter((line) => /^(→ )?(deepseek|anthropic)\//.test(line));
+
+  test("the rows keep the caller's scope order, current selected", () => {
+    expect(rows(open().picker)).toEqual([
+      "deepseek/flash",
+      "anthropic/sonnet",
+      "→ deepseek/pro (Pro)",
+    ]);
   });
 
-  test("tab moves the target the hint names, and the header's two lines stay put", () => {
-    const { picker } = open({ conversation: pro });
-    picker.handleInput(TAB);
-    const screen = drawn(picker);
-    expect(screen).toContain("→ children");
-    expect(screen).toContain("conversations deepseek/pro");
-    expect(screen).toContain("children (unset)");
+  test("the header names the role, current model, and saved role default, with key hints", () => {
+    const screen = drawn(open({ default: sonnet }).picker);
+    expect(screen).toContain("role main");
+    expect(screen).toContain("current deepseek/pro");
+    expect(screen).toContain("default anthropic/sonnet");
+    expect(screen).toContain("enter switches");
+    expect(screen).toContain("ctrl+s switches and saves default");
+    expect(screen).toContain("esc closes");
+    expect(drawn(open().picker)).toContain("default (unset)");
   });
 
-  test("enter hands the current target its selection; escape leaves without one", () => {
-    const { picker, onSelect, onCancel } = open({ conversation: pro });
-    picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith("conversation", expect.objectContaining({ id: "pro" }));
-    // Off a target with no default the list opens at its head: the first provider's model.
-    picker.handleInput(TAB);
-    picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenLastCalledWith("child", expect.objectContaining({ id: "sonnet" }));
-    picker.handleInput(ESCAPE);
-    expect(onCancel).toHaveBeenCalled();
-    expect(onSelect).toHaveBeenCalledTimes(2);
-  });
-
-  test("a saved model lands in the header and stays the selection, the picker open", () => {
+  test("enter chooses the highlighted model without saving a default", () => {
     const { picker, onSelect } = open();
-    picker.setDefault("child", models[2]);
-    const screen = drawn(picker);
-    expect(screen).toContain("children deepseek/pro");
-    expect(screen).toContain("→ children");
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith("child", expect.objectContaining({ id: "pro" }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "pro" }), false);
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  test("typing narrows the list to the models it names", () => {
+  test("ctrl+s chooses the highlighted model and asks to save the role default", () => {
+    const { picker, onSelect } = open();
+    picker.handleInput(DOWN); // the row after the current one wraps to the scope's head
+    picker.handleInput(CTRL_S);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "flash" }), true);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test("escape cancels without choosing", () => {
+    const { picker, onSelect, onCancel } = open();
+    picker.handleInput(ESCAPE);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  test("typing narrows the list, and enter takes the highlighted match", () => {
     const { picker, onSelect } = open();
     for (const letter of "son") picker.handleInput(letter);
     const screen = drawn(picker);
     expect(screen).toContain("sonnet");
     expect(screen).not.toContain("flash");
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith(
-      "conversation",
-      expect.objectContaining({ id: "sonnet" }),
-    );
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "sonnet" }), false);
   });
 
-  test("a query nothing matches says so, as does no configured provider at all", () => {
-    const { picker } = open();
+  test("a query nothing matches says so", () => {
+    const { picker, onSelect } = open();
     for (const letter of "zz") picker.handleInput(letter);
     const screen = drawn(picker);
     expect(screen).toContain("no matching models");
     expect(screen).not.toContain("sonnet");
-    expect(drawn(open({}, "conversation", []).picker)).toContain(
-      "no models from configured providers",
-    );
+    picker.handleInput(ENTER);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  test("a current model absent from the supplied scope is invalid", () => {
+    const message = "current model deepseek/pro is not in the main model scope";
+    expect(() => open({ list: [] })).toThrow(message);
+    expect(() => open({ list: models.slice(0, 2) })).toThrow(message);
   });
 });
 
