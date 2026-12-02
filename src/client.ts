@@ -60,7 +60,7 @@ import { forkable, forkPoint, treePicker } from "./tree.ts";
 
 const RECONNECT_MS = 250;
 /** Where a client restart picks up: the transcript that was open, if any. */
-const cursorFile = join(process.cwd(), ".key", "client.json");
+const cursorFile = (): string => join(process.cwd(), ".key", "client.json");
 
 /** This client's opinions over pi-tui's editing grammar: [] claims a key outright, so the
  * input listener below can own ctrl+c and ctrl+y. */
@@ -86,6 +86,9 @@ type ModelSettings = {
   readonly roles: RoleModels;
   readonly models: readonly ModelInfo[];
 };
+
+/** The picker that issued an async choice, so a late answer cannot close or overwrite its successor. */
+type PickerTicket = { current: boolean };
 
 /** What the screen shows: one view, or an overlay covering the view it left — escape
  * returns there, draft intact. */
@@ -383,6 +386,7 @@ export async function open(
 
   const chooseConversation = async (
     back: View & { readonly kind: "transcript" },
+    ticket: PickerTicket,
     chosen: ModelInfo,
     saveDefault: boolean,
   ): Promise<void> => {
@@ -393,28 +397,38 @@ export async function open(
           json: { provider: chosen.provider, modelId: chosen.id, saveDefault },
         }),
       );
+      if (!ticket.current) return;
+      ticket.current = false;
       swap(back);
     } catch (error) {
-      fail(error);
+      if (ticket.current) fail(error);
     }
   };
 
-  const chooseFresh = async (chosen: ModelInfo, saveDefault: boolean): Promise<void> => {
+  const chooseFresh = async (
+    ticket: PickerTicket,
+    chosen: ModelInfo,
+    saveDefault: boolean,
+  ): Promise<void> => {
+    const epoch = composerEpoch;
     const ref = { provider: chosen.provider, modelId: chosen.id };
     try {
       if (saveDefault)
         await call(() => client.api.models.roles.default.$post({ json: { role: "root", ...ref } }));
+      if (!ticket.current || composerEpoch !== epoch) return;
       const next = { ...composer, model: ref };
       updateComposer(next);
+      ticket.current = false;
       swap(next);
     } catch (error) {
-      fail(error);
+      if (ticket.current && composerEpoch === epoch) fail(error);
     }
   };
 
   /** The scope's available models, current selection, and role default — for the open transcript,
    * or for the fresh composer's pending choice. Enter switches; Ctrl+S saves the role default too. */
   const showModels = async (back: View): Promise<void> => {
+    const ticket: PickerTicket = { current: true };
     if (back.kind === "new") {
       await overlay(back, async () => {
         const settings = await readSettings();
@@ -424,8 +438,11 @@ export async function open(
           current: effective.model,
           role: "root",
           default: effective.default,
-          onSelect: (chosen, saveDefault) => void chooseFresh(chosen, saveDefault),
-          onCancel: () => swap(closeTo(back)),
+          onSelect: (chosen, saveDefault) => void chooseFresh(ticket, chosen, saveDefault),
+          onCancel: () => {
+            ticket.current = false;
+            swap(closeTo(back));
+          },
         });
       });
       return;
@@ -441,8 +458,12 @@ export async function open(
         current: current.model,
         role: current.role,
         default: settings.roles[current.role]?.default,
-        onSelect: (chosen, saveDefault) => void chooseConversation(back, chosen, saveDefault),
-        onCancel: () => swap(back),
+        onSelect: (chosen, saveDefault) =>
+          void chooseConversation(back, ticket, chosen, saveDefault),
+        onCancel: () => {
+          ticket.current = false;
+          swap(back);
+        },
       });
     });
   };
@@ -880,7 +901,7 @@ export async function open(
 function loadCursor(): number | undefined {
   let text: string;
   try {
-    text = readFileSync(cursorFile, "utf8");
+    text = readFileSync(cursorFile(), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -890,8 +911,8 @@ function loadCursor(): number | undefined {
 }
 
 function saveCursor(conversation: number | undefined): void {
-  mkdirSync(dirname(cursorFile), { recursive: true });
-  writeFileSync(cursorFile, JSON.stringify({ conversation: conversation ?? null }));
+  mkdirSync(dirname(cursorFile()), { recursive: true });
+  writeFileSync(cursorFile(), JSON.stringify({ conversation: conversation ?? null }));
 }
 
 /** Where `/new` runs next: its named path, else the directory of the place it leaves. */

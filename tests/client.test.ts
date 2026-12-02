@@ -1,5 +1,5 @@
-import { rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ModelRef, TranscriptView } from "@earendil-works/pi-durable";
@@ -12,7 +12,7 @@ import {
 import { type ServerType, serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cycle, freshCwd, inheritCwd, keybinds, open, rows, stepList } from "../src/client.ts";
 import { dot } from "../src/footer.ts";
 import type { Summary } from "../src/host.ts";
@@ -94,6 +94,8 @@ class Fixture {
   roles: StoredRoles;
   modelDelay = 0;
   cwdDelay = 0;
+  conversationSaveDelay = 0;
+  roleSaveDelay = 0;
   rejectConversationSave = false;
   rejectRoleSave = false;
   #server: ServerType | undefined;
@@ -270,6 +272,7 @@ class Fixture {
         readonly modelId: string;
         readonly saveDefault?: boolean;
       }>();
+      if (this.conversationSaveDelay > 0) await sleep(this.conversationSaveDelay);
       if (this.rejectConversationSave && body.saveDefault === true)
         return c.text("Error: save refused", 500);
       const conversation = this.conversation(id);
@@ -306,6 +309,7 @@ class Fixture {
         readonly provider: string;
         readonly modelId: string;
       }>();
+      if (this.roleSaveDelay > 0) await sleep(this.roleSaveDelay);
       if (this.rejectRoleSave) return c.text("Error: save refused", 500);
       const saved = this.roles[body.role];
       if (saved === undefined) return c.text("Error: no role model", 500);
@@ -379,10 +383,6 @@ class FakeTerminal implements Terminal {
   setProgramStatus(): void {}
 }
 
-const cursorFile = join(process.cwd(), ".key", "client.json");
-
-afterEach(() => rmSync(cursorFile, { force: true }));
-
 const until = async (check: () => boolean, what: string, timeout = 3_000): Promise<void> => {
   const started = Date.now();
   while (!check()) {
@@ -393,7 +393,6 @@ const until = async (check: () => boolean, what: string, timeout = 3_000): Promi
 
 /** Open the client over a fixture with a fake terminal, and hand back the keys and screen. */
 const launch = async (fixture: Fixture) => {
-  rmSync(cursorFile, { force: true });
   const terminal = new FakeTerminal();
   const tui = new TuiMainScreen(terminal);
   const session = await open(fixture.base, tui);
@@ -692,6 +691,18 @@ describe("keybinds", () => {
 });
 
 describe("current model", () => {
+  let project: string;
+
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), "key-client-"));
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(project, { recursive: true, force: true });
+  });
+
   const parsed = (logged: Logged | undefined): unknown =>
     logged === undefined ? undefined : JSON.parse(logged.body);
 
@@ -859,7 +870,7 @@ describe("current model", () => {
       await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the fresh run");
       expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toEqual({
         prompt: "next run",
-        cwd: process.cwd(),
+        cwd: project,
         model: plain,
       });
     } finally {
@@ -970,7 +981,7 @@ describe("current model", () => {
       await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the pending run");
       expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toMatchObject({
         prompt: "still chat",
-        cwd: process.cwd(),
+        cwd: project,
         model: chat,
       });
     } finally {
@@ -991,6 +1002,77 @@ describe("current model", () => {
         "the missing root role's error",
       );
       expect(fixture.requestsTo("GET", "/api/models").length).toBeGreaterThan(0);
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a late fresh Ctrl+S cannot overwrite a replacement composer or move the view", async () => {
+    const fixture = new Fixture();
+    fixture.roleSaveDelay = 300;
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await press(terminal, "/model");
+      await press(terminal, "\r");
+      await until(() => screen().includes("role main"), "the model picker");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\x13");
+      await until(
+        () => fixture.requestsTo("POST", "/api/models/roles/default").length === 1,
+        "the pending save",
+      );
+
+      await press(terminal, "\x1b");
+      await press(terminal, "/new /key/other");
+      await press(terminal, "\r");
+      await until(() => screen().includes("/key/other"), "the replacement composer");
+      await until(() => fixture.roles.root?.default.modelId === "chat", "the delayed save");
+      await sleep(20);
+
+      expect(screen()).toContain("/key/other");
+      expect(screen()).not.toContain("deepseek/chat");
+
+      await press(terminal, "after");
+      await press(terminal, "\r");
+      await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the replacement run");
+      expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toEqual({
+        prompt: "after",
+        cwd: "/key/other",
+      });
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a late transcript Ctrl+S does not navigate back after its picker is canceled", async () => {
+    const fixture = new Fixture();
+    fixture.conversationSaveDelay = 300;
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await openTranscript(terminal, screen);
+      await press(terminal, "/model");
+      await press(terminal, "\r");
+      await until(() => screen().includes("role main"), "the model picker");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\x13");
+      await until(
+        () => fixture.requestsTo("POST", "/api/conversations/1/model").length === 1,
+        "the pending save",
+      );
+
+      await press(terminal, "\x1b");
+      await press(terminal, "\x0c");
+      await until(() => screen().includes("conversation 1"), "the list");
+      await until(() => fixture.conversation().model.modelId === "chat", "the delayed switch");
+      await sleep(20);
+
+      expect(screen()).toContain("conversation 1");
+      expect(screen()).not.toContain("empty transcript");
+      expect(fixture.roles.root?.default).toEqual(chat);
     } finally {
       session.close();
       await fixture.close();
