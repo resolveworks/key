@@ -37,7 +37,6 @@ import { type ClientResponse, hc } from "hono/client";
 import type { ResponseFormat } from "hono/types";
 import { EventSource } from "undici";
 import type { api } from "./api.ts";
-import type { Target } from "./defaults.ts";
 import type { FilterList } from "./filter-list.ts";
 import { dot, Footer, type Stats } from "./footer.ts";
 import type { Summary } from "./host.ts";
@@ -45,6 +44,7 @@ import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
 import {
+  type ModelConfiguration,
   type ModelInfo,
   modelKey,
   modelName,
@@ -71,12 +71,16 @@ export const keybinds: KeybindingsConfig = {
   "tui.select.cancel": ["escape"],
 };
 
-/** A fresh trajectory runs where `/new` named it — by default where the conversation before it ran —
- * with the model its next run may choose, until `/new` resets it. */
+const configuration = (model: ModelInfo): ModelConfiguration => ({
+  model: { provider: model.provider, modelId: model.id },
+  thinkingLevel: model.thinkingLevel,
+});
+
+/** A fresh trajectory keeps its directory and explicit configuration until `/new` resets it. */
 type Fresh = {
   readonly kind: "new";
   readonly cwd?: string;
-  readonly model?: ModelRef;
+  readonly configuration?: ModelConfiguration;
 };
 
 type View = Fresh | { readonly kind: "transcript"; readonly id: number };
@@ -134,7 +138,7 @@ export async function open(
   let incoming: Promise<void> = Promise.resolve();
   let stats: Stats | undefined;
   let contextTokens = 0;
-  let defaultModel: ModelRef | undefined;
+  let defaultConfiguration: ModelConfiguration | undefined;
   /** A failed action, shown once until the next state replaces it. */
   let notice: string | undefined;
   let starting = false;
@@ -290,7 +294,7 @@ export async function open(
           ? "new trajectory · choose a directory with /new <path>"
           : "new trajectory · type to start";
       show([new Text(style.dim(instruction), 0, 0)]);
-      footer.show(mode.view.cwd, mode.view.model ?? defaultModel);
+      footer.show(mode.view.cwd, mode.view.configuration ?? defaultConfiguration);
     } else {
       const id = mode.view.id;
       showPrompt();
@@ -345,7 +349,11 @@ export async function open(
   const readSettings = async (): Promise<ModelSettings> => {
     const response = await call(() => client.api.models.$get());
     const settings = await response.json();
-    defaultModel = settings.roles.root?.default;
+    const saved = settings.roles.root?.default;
+    const model = settings.models.find(
+      (model) => model.provider === saved?.provider && model.id === saved.modelId,
+    );
+    defaultConfiguration = model === undefined ? undefined : configuration(model);
     return settings;
   };
 
@@ -386,7 +394,7 @@ export async function open(
     ticket.current = false;
     const next = {
       ...composer,
-      model: { provider: chosen.provider, modelId: chosen.id },
+      configuration: configuration(chosen),
     };
     updateComposer(next);
     swap(next);
@@ -399,7 +407,10 @@ export async function open(
       const settings = await readSettings();
       const current =
         back.kind === "new"
-          ? { role: "root" as const, model: back.model ?? settings.roles.root?.default }
+          ? {
+              role: "root" as const,
+              model: back.configuration?.model ?? settings.roles.root?.default,
+            }
           : await (
               await call(() =>
                 client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
@@ -414,7 +425,7 @@ export async function open(
             }),
           );
           const model = { provider: chosen.provider, modelId: chosen.id };
-          if (role === "root") defaultModel = model;
+          if (role === "root") defaultConfiguration = configuration(chosen);
           picker.setDefault(role, model);
           if (mode.kind === "overlay" && mode.picker === picker) {
             notice = undefined;
@@ -469,25 +480,48 @@ export async function open(
     });
   };
 
-  /** The picker's enter sets the default its header names and stays open, so one `/thinking`
-   * can set both; escape returns to `back`. */
-  const showThinking = async (target: Target, back: View): Promise<void> => {
+  /** Thinking defaults use the same role tabs as models and stay open after saving. */
+  const showThinking = async (back: View): Promise<void> => {
     await overlay(back, async () => {
       const response = await call(() => client.api.thinking.$get());
       const { defaults } = await response.json();
+      const role =
+        back.kind === "new"
+          ? "root"
+          : (
+              await (
+                await call(() =>
+                  client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
+                )
+              ).json()
+            ).role;
       const picker = new ThinkingPicker(
         tui,
         defaults,
-        target,
+        role,
         async (chosen, level) => {
           try {
-            await call(() => client.api.thinking.$post({ json: { target: chosen, level } }));
+            await call(() => client.api.thinking.$post({ json: { role: chosen, level } }));
+            const settings = await readSettings();
+            const pending = composer.configuration?.model;
+            if (pending !== undefined) {
+              const model = settings.models.find(
+                (model) => model.provider === pending.provider && model.id === pending.modelId,
+              );
+              if (model === undefined)
+                throw new Error(`model ${modelName(pending)} is not available`);
+              updateComposer({ ...composer, configuration: configuration(model) });
+            }
             picker.setDefault(chosen, level);
+            if (mode.kind === "overlay" && mode.picker === picker) {
+              notice = undefined;
+              render();
+            }
           } catch (error) {
             fail(error);
           }
         },
-        () => swap(back),
+        () => swap(closeTo(back)),
       );
       return picker;
     });
@@ -629,7 +663,7 @@ export async function open(
             json: {
               prompt: value,
               cwd,
-              ...(from.model === undefined ? {} : { model: from.model }),
+              ...(from.configuration === undefined ? {} : { model: from.configuration.model }),
             },
           }),
         );
@@ -702,7 +736,7 @@ export async function open(
     ["/list", showList],
     ["/model", () => void showModels(place())],
     ["/scoped-models", () => void showScopes(place())],
-    ["/thinking", () => void showThinking("conversation", place())],
+    ["/thinking", () => void showThinking(place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
   ]);
@@ -740,15 +774,15 @@ export async function open(
         const configured = settings.roles.root;
         const model = nextInScope(
           configured?.scope ?? [],
-          composer.model ?? configured?.default,
+          composer.configuration?.model ?? configured?.default,
           direction,
         );
-        const available = settings.models.some(
+        const available = settings.models.find(
           (candidate) =>
             modelKey({ provider: candidate.provider, modelId: candidate.id }) === modelKey(model),
         );
-        if (!available) throw new Error(`model ${modelName(model)} is not available`);
-        updateComposer({ ...composer, model });
+        if (available === undefined) throw new Error(`model ${modelName(model)} is not available`);
+        updateComposer({ ...composer, configuration: configuration(available) });
         if (mode.kind !== "view" || mode.view.kind !== "new") return;
         notice = undefined;
         render();

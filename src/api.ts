@@ -15,7 +15,6 @@ import {
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { validator } from "hono/validator";
-import { TARGETS } from "./defaults.ts";
 import type { Host, Summary } from "./host.ts";
 import { ROLES } from "./models.ts";
 import { THINKING_LEVELS } from "./thinking.ts";
@@ -43,8 +42,6 @@ const CwdInput = compile(obj({ path: str({ minLength: 1 }), cwd: opt(str({ minLe
 
 const CompleteInput = compile(obj({ cwd: str({ minLength: 1 }), text: str(), force: opt(bool()) }));
 
-const DefaultTarget = oneOf(TARGETS);
-
 const RoleInput = oneOf(ROLES);
 
 const RoleScopeInput = compile(obj({ role: RoleInput, scope: ModelScopeInput }));
@@ -62,7 +59,7 @@ const ConversationModelInput = compile(
 
 const CycleInput = compile(obj({ direction: oneOf(["forward", "backward"]) }));
 
-const ThinkingInput = compile(obj({ target: DefaultTarget, level: oneOf(THINKING_LEVELS) }));
+const ThinkingInput = compile(obj({ role: RoleInput, level: oneOf(THINKING_LEVELS) }));
 
 const LoginInput = compile(
   obj({ provider: str({ minLength: 1 }), type: oneOf(["api_key", "oauth"]) }),
@@ -98,8 +95,8 @@ const index = `key host
   GET  /api/conversations/:id/models   a conversation's role and model
   POST /api/conversations/:id/model    {provider, modelId}: switch its model
   POST /api/conversations/:id/model/cycle {direction}: step through its role's shortlist
-  GET  /api/thinking                   the levels conversations and children run at
-  POST /api/thinking                   {target, level}: set one
+  GET  /api/thinking                   each role's thinking default
+  POST /api/thinking                   {role, level}: set one
   GET  /api/providers                  providers and their auth methods
   POST /api/login                      {provider, type}: run a provider login
   GET  /api/login                      the login's prompts and notices (SSE)
@@ -259,8 +256,8 @@ export function api(host: Host) {
         "/api/thinking",
         validator("json", (body) => accept(ThinkingInput.validate(body))),
         async (c) => {
-          const { target, level } = c.req.valid("json");
-          await host.setThinkingDefault(target, level);
+          const { role, level } = c.req.valid("json");
+          await host.setThinkingDefault(role, level);
           return c.body(null, 202);
         },
       )

@@ -167,15 +167,23 @@ describe("footer", () => {
     expect(footer.render(80).map(stripTerminalSequences)).toEqual(["/key/repo"]);
   });
 
-  test("a fresh trajectory's model sits at the bottom right, like an open transcript's", () => {
+  test("a fresh trajectory shows its model and thinking exactly like an open transcript", () => {
     const footer = new Footer();
-    footer.show("/key/repo", { provider: "deepseek", modelId: "deepseek-flash" });
+    footer.show("/key/repo", {
+      model: { provider: "deepseek", modelId: "deepseek-flash" },
+      thinkingLevel: "high",
+    });
     expect(footer.render(80).map(stripTerminalSequences)).toEqual([
       "/key/repo",
-      `${" ".repeat(66)}deepseek-flash`,
+      `${" ".repeat(59)}deepseek-flash • high`,
     ]);
-    footer.show("/key/repo", { provider: "anthropic", modelId: "sonnet" });
-    expect(footer.render(80).map(stripTerminalSequences)[1]).toBe(`${" ".repeat(74)}sonnet`);
+    footer.show("/key/repo", {
+      model: { provider: "anthropic", modelId: "sonnet" },
+      thinkingLevel: "off",
+    });
+    expect(footer.render(80).map(stripTerminalSequences)[1]).toBe(
+      `${" ".repeat(59)}sonnet • thinking off`,
+    );
     expect(footer.render(4).map(stripTerminalSequences)[1]).toBe("sonn");
     footer.show("/key/repo");
     expect(footer.render(80).map(stripTerminalSequences)).toEqual(["/key/repo"]);

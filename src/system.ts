@@ -212,7 +212,7 @@ function subagentTools(git: Git) {
       const created = await tx.createConversation({
         ownership: { kind: "task", taskId: api.taskId },
       });
-      const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
+      const level = (await tx.doc(ThinkingDefaultsDoc))[role] ?? DEFAULT_THINKING_LEVEL;
       await configure(tx, created.id, {
         cwd,
         model: ref,

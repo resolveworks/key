@@ -1,8 +1,8 @@
-// The two thinking defaults: what a conversation starts on, and what the children it spawns run on.
+// Each role's startup thinking target, clamped to the conversation's model.
 
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { defineDoc } from "@earendil-works/pi-durable";
-import type { Defaults } from "./defaults.ts";
+import type { Role } from "./models.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -10,11 +10,11 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
  * it to `off`. */
 export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "high";
 
-export type ThinkingDefaults = Defaults<ModelThinkingLevel>;
+export type ThinkingDefaults = Partial<Record<Role, ModelThinkingLevel>>;
 
 export const ThinkingDefaultsDoc = defineDoc<ThinkingDefaults>({
   kind: "key.thinking",
-  version: 1,
+  version: 2,
   scope: "session",
   initial: () => ({}),
   // Changed rarely and tiny: store each change as a base, never a long delta chain.

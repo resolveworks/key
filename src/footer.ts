@@ -8,13 +8,12 @@ import type {
   AgentState,
   ContextView,
   LiveState,
-  ModelRef,
   TranscriptView,
   UsageState,
 } from "@earendil-works/pi-durable";
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { ModelConfiguration } from "./models.ts";
 import { style } from "./theme.ts";
-import { DEFAULT_THINKING_LEVEL } from "./thinking.ts";
 
 /** What the host tells the client about a conversation, beyond its view. */
 export type Stats = {
@@ -95,14 +94,13 @@ export function dot(streaming: boolean): string {
 }
 
 /** A transcript's agent doc: every conversation is created in a directory. */
-type Agent = AgentState & { readonly cwd: string };
+type Agent = AgentState & ModelConfiguration & { readonly cwd: string };
 
 /** The one state the footer draws: the place a transcript runs, and — once one is open — its
  * view, the host's word on it, and the context its next request carries. */
 type Shown = {
   readonly cwd: string;
-  /** A fresh composer's next model, while it has chosen one. */
-  readonly model?: ModelRef;
+  readonly agent?: ModelConfiguration;
   readonly open?: { readonly view: TranscriptView; readonly stats: Stats; readonly used: number };
 };
 
@@ -116,17 +114,16 @@ export class Footer implements Component {
   /** Nothing is cached: the stats are derived from the view the client hands in every frame. */
   invalidate(): void {}
 
-  /** Where the next trajectory would run, and the model it has chosen: a place, or — with none —
-   * nothing at all. */
-  show(cwd: string | undefined, model?: ModelRef): void {
-    this.#shown =
-      cwd === undefined ? undefined : { cwd, ...(model === undefined ? {} : { model }) };
+  /** Where the next trajectory would run, with the configuration its first message will use. */
+  show(cwd: string | undefined, agent?: ModelConfiguration): void {
+    this.#shown = cwd === undefined ? undefined : { cwd, agent };
   }
 
   /** Draw one transcript: where it runs, what it has spent, and whether it streams. */
   watch(view: TranscriptView, stats: Stats, contextTokens: number): void {
     this.#shown = {
       cwd: (view.docs["pi.agent"] as Agent).cwd,
+      agent: view.docs["pi.agent"] as Agent,
       open: { view, stats, used: contextTokens },
     };
   }
@@ -140,16 +137,19 @@ export class Footer implements Component {
       branch === undefined ? "" : style.dim(` (${branch})`)
     }`;
     const lines = [truncateToWidth(place, width, style.dim("..."))];
-    if (open === undefined) {
-      if (shown.model !== undefined) {
-        const name = truncateToWidth(shown.model.modelId, width, "");
-        lines.push(style.dim(`${" ".repeat(Math.max(0, width - visibleWidth(name)))}${name}`));
-      }
-      return lines;
-    }
+    const left = open === undefined ? "" : this.#spent(open);
+    if (left === "" && shown.agent === undefined) return lines;
+    const leftWidth = visibleWidth(left);
+    const label =
+      shown.agent === undefined
+        ? ""
+        : `${shown.agent.model.modelId} • ${shown.agent.thinkingLevel === "off" ? "thinking off" : shown.agent.thinkingLevel}`;
+    const name = truncateToWidth(label, Math.max(0, width - leftWidth - (left ? 2 : 0)), "");
+    const gap = Math.max(0, width - leftWidth - visibleWidth(name));
+    return [...lines, style.dim(`${left}${" ".repeat(gap)}${name}`)];
+  }
 
-    const { view, stats, used } = open;
-    const agent = view.docs["pi.agent"] as Agent;
+  #spent({ view, stats, used }: NonNullable<Shown["open"]>): string {
     const usage = totals(view.docs["pi.usage"] as UsageState | undefined);
     const rate = cacheHitRate(view);
     const spent: string[] = [];
@@ -162,16 +162,7 @@ export class Footer implements Component {
     spent.push(this.#context(used, stats.contextWindow));
 
     const live = view.docs["pi.live"] as LiveState | undefined;
-    const left = `${dot(live?.run !== undefined)} ${spent.join(" ")}`;
-    const leftWidth = visibleWidth(left);
-    const level = agent.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
-    const name = truncateToWidth(
-      `${agent.model?.modelId ?? ""} • ${level === "off" ? "thinking off" : level}`,
-      Math.max(0, width - leftWidth - 2),
-      "",
-    );
-    const gap = Math.max(0, width - leftWidth - visibleWidth(name));
-    return [...lines, `${style.dim(left)}${style.dim(`${" ".repeat(gap)}${name}`)}`];
+    return `${dot(live?.run !== undefined)} ${spent.join(" ")}`;
   }
 
   /** `12.4%/1.0M`, red past 90% and amber past 70%. */

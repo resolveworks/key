@@ -1,18 +1,10 @@
-// The thinking picker: every level pi-ai knows, the two defaults in view, tab between them.
+// Every thinking level, with independent defaults for the same roles as the model menu.
 
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import {
-  Container,
-  getKeybindings,
-  SelectList,
-  type SelectListLayoutOptions,
-  Spacer,
-  Text,
-  type TUI,
-} from "@earendil-works/pi-tui";
-import type { Target } from "./defaults.ts";
-import { Targets } from "./targets.ts";
-import { selectTheme } from "./theme.ts";
+import { SelectList, type SelectListLayoutOptions, type TUI } from "@earendil-works/pi-tui";
+import type { Role } from "./models.ts";
+import { RolePicker } from "./role-picker.ts";
+import { selectTheme, style } from "./theme.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVELS, type ThinkingDefaults } from "./thinking.ts";
 
 const LAYOUT: SelectListLayoutOptions = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 32 };
@@ -27,13 +19,8 @@ const descriptions: Record<ModelThinkingLevel, string> = {
   max: "maximum reasoning",
 };
 
-export class ThinkingPicker extends Container {
-  readonly capturesViewportInput = true;
-
-  #tui: TUI;
-  #targets: Targets<ModelThinkingLevel>;
-  #header = new Text("", 0, 0);
-  #hint = new Text("", 0, 0);
+export class ThinkingPicker extends RolePicker {
+  #defaults: ThinkingDefaults;
   #list = new SelectList(
     THINKING_LEVELS.map((level) => ({
       value: level,
@@ -48,48 +35,30 @@ export class ThinkingPicker extends Container {
   constructor(
     tui: TUI,
     defaults: ThinkingDefaults,
-    target: Target,
-    onSelect: (target: Target, level: ModelThinkingLevel) => void,
+    role: Role,
+    onSelect: (role: Role, level: ModelThinkingLevel) => void,
     onCancel: () => void,
   ) {
-    super();
-    this.#tui = tui;
-    this.#targets = new Targets(defaults, target, (level) => level ?? DEFAULT_THINKING_LEVEL);
+    super(tui, role);
+    this.#defaults = defaults;
     this.#list.onSelect = (item) => {
       const level = THINKING_LEVELS.find((candidate) => candidate === item.value);
-      if (level !== undefined) onSelect(this.#targets.target, level);
+      if (level !== undefined) onSelect(this.role, level);
     };
     this.#list.onCancel = onCancel;
-    this.addChild(new Spacer(1));
-    this.addChild(this.#header);
-    this.addChild(new Spacer(1));
-    this.addChild(this.#list);
-    this.addChild(new Spacer(1));
-    this.addChild(this.#hint);
-    this.#refresh();
+    this.mount(this.#list, "enter saves default");
+    this.refresh();
   }
 
-  /** Reflect a saved default in place, so one `/thinking` can set both without closing. */
-  setDefault(target: Target, level: ModelThinkingLevel): void {
-    this.#targets.set(target, level);
-    this.#refresh();
+  /** A completed save updates its role without moving the user's tab. */
+  setDefault(role: Role, level: ModelThinkingLevel): void {
+    this.#defaults = { ...this.#defaults, [role]: level };
+    this.refresh();
   }
 
-  handleInput(data: string): void {
-    if (getKeybindings().matches(data, "tui.input.tab")) {
-      this.#targets.toggle();
-      this.#refresh();
-      return;
-    }
-    this.#list.handleInput(data);
-  }
-
-  #refresh(): void {
-    this.#header.setText(this.#targets.header());
-    this.#hint.setText(this.#targets.hint());
-    this.#list.setSelectedIndex(
-      Math.max(THINKING_LEVELS.indexOf(this.#targets.current ?? DEFAULT_THINKING_LEVEL), 0),
-    );
-    this.#tui.requestRender();
+  protected refresh(): void {
+    const level = this.#defaults[this.role] ?? DEFAULT_THINKING_LEVEL;
+    this.setDetail(`${style.muted("default")} ${style.accent(level)}`);
+    this.#list.setSelectedIndex(THINKING_LEVELS.indexOf(level));
   }
 }

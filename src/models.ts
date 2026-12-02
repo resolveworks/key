@@ -1,5 +1,6 @@
 // The model domain: the models each role defaults to, and the shortlist it cycles through.
 
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { defineDoc, type ModelRef } from "@earendil-works/pi-durable";
 
 /** The roles a session configures models for, root first. */
@@ -17,12 +18,20 @@ export type RoleModel = {
 /** Configured role models; a role that was never configured is absent. */
 export type RoleModels = Partial<Record<Role, RoleModel>>;
 
+/** A resolved model and its effective thinking level. */
+export type ModelConfiguration = {
+  readonly model: ModelRef;
+  readonly thinkingLevel: ModelThinkingLevel;
+};
+
 /** What `/model` lists: one model of a configured provider. */
 export type ModelInfo = {
   readonly provider: string;
   readonly id: string;
   readonly name: string;
   readonly contextWindow: number;
+  /** The main role's effective startup thinking level on this model. */
+  readonly thinkingLevel: ModelThinkingLevel;
 };
 
 export const RoleModelsDoc = defineDoc<RoleModels>({

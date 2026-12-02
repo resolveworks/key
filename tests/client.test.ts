@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRef, TranscriptView } from "@earendil-works/pi-durable";
 import {
   stripTerminalSequences,
@@ -18,6 +19,7 @@ import { dot } from "../src/footer.ts";
 import type { Summary } from "../src/host.ts";
 import { type ModelInfo, modelKey, nextInScope, type RoleModels } from "../src/models.ts";
 import { style } from "../src/theme.ts";
+import type { ThinkingDefaults } from "../src/thinking.ts";
 
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
@@ -57,9 +59,15 @@ const chat: ModelRef = { provider: "deepseek", modelId: "chat" };
 const plain: ModelRef = { provider: "deepseek", modelId: "plain" };
 
 const catalog: readonly ModelInfo[] = [
-  { provider: "deepseek", id: "flash", name: "Flash", contextWindow: 128_000 },
-  { provider: "deepseek", id: "chat", name: "Chat", contextWindow: 64_000 },
-  { provider: "deepseek", id: "plain", name: "Plain", contextWindow: 32_000 },
+  {
+    provider: "deepseek",
+    id: "flash",
+    name: "Flash",
+    contextWindow: 128_000,
+    thinkingLevel: "high",
+  },
+  { provider: "deepseek", id: "chat", name: "Chat", contextWindow: 64_000, thinkingLevel: "high" },
+  { provider: "deepseek", id: "plain", name: "Plain", contextWindow: 32_000, thinkingLevel: "off" },
 ];
 
 type StoredRoles = RoleModels;
@@ -79,6 +87,7 @@ type Conversation = {
   readonly id: number;
   readonly role: "root" | "worker" | "researcher";
   model: ModelRef;
+  thinkingLevel: ModelThinkingLevel;
   readonly cwd: string;
 };
 
@@ -91,6 +100,7 @@ class Fixture {
   readonly requests: Logged[] = [];
   readonly conversations = new Map<number, Conversation>();
   roles: StoredRoles;
+  thinking: Required<ThinkingDefaults> = { root: "high", worker: "high", researcher: "high" };
   modelDelay = 0;
   cwdDelay = 0;
   conversationSaveDelay = 0;
@@ -110,6 +120,7 @@ class Fixture {
       id: options.conversation?.id ?? 1,
       role: options.conversation?.role ?? "root",
       model: options.conversation?.model ?? { ...flash },
+      thinkingLevel: options.conversation?.thinkingLevel ?? "high",
       cwd: options.conversation?.cwd ?? "/key/repo",
     };
     this.conversations.set(conversation.id, conversation);
@@ -164,7 +175,7 @@ class Fixture {
         "pi.agent": {
           cwd: conversation.cwd,
           model: { ...conversation.model },
-          thinkingLevel: "high",
+          thinkingLevel: conversation.thinkingLevel,
         },
       },
     } as unknown as TranscriptView;
@@ -207,7 +218,23 @@ class Fixture {
 
     this.app.get("/api/models", async (c) => {
       if (this.modelDelay > 0) await sleep(this.modelDelay);
-      return c.json({ roles: this.roles, models: catalog });
+      return c.json({
+        roles: this.roles,
+        models: catalog.map((model) => ({
+          ...model,
+          thinkingLevel: model.id === "plain" ? "off" : this.thinking.root,
+        })),
+      });
+    });
+
+    this.app.get("/api/thinking", (c) => c.json({ defaults: this.thinking }));
+    this.app.post("/api/thinking", async (c) => {
+      const { role, level } = await c.req.json<{
+        readonly role: keyof ThinkingDefaults;
+        readonly level: ModelThinkingLevel;
+      }>();
+      this.thinking[role] = level;
+      return c.body(null, 202);
     });
 
     this.app.get("/api/conversations", (c) =>
@@ -269,8 +296,10 @@ class Fixture {
       if (this.rejectConversationSave) return c.text("Error: save refused", 500);
       const conversation = this.conversation(id);
       conversation.model = { provider: body.provider, modelId: body.modelId };
+      conversation.thinkingLevel =
+        body.modelId === "plain" ? "off" : this.thinking[conversation.role];
       this.#broadcast(id);
-      return c.json({ model: conversation.model, thinkingLevel: "high" });
+      return c.json({ model: conversation.model, thinkingLevel: conversation.thinkingLevel });
     });
 
     this.app.post("/api/conversations/:id/model/cycle", async (c) => {
@@ -279,8 +308,10 @@ class Fixture {
       const conversation = this.conversation(id);
       const scope = this.roles[conversation.role]?.scope ?? [];
       conversation.model = { ...nextInScope(scope, conversation.model, body.direction) };
+      conversation.thinkingLevel =
+        conversation.model.modelId === "plain" ? "off" : this.thinking[conversation.role];
       this.#broadcast(id);
-      return c.json({ model: conversation.model, thinkingLevel: "high" });
+      return c.json({ model: conversation.model, thinkingLevel: conversation.thinkingLevel });
     });
 
     this.app.post("/api/models/roles/scope", async (c) => {
@@ -327,6 +358,7 @@ class Fixture {
         id,
         role: "root",
         model: { ...model },
+        thinkingLevel: model.modelId === "plain" ? "off" : this.thinking.root,
         cwd: body.cwd,
       });
       return c.json({ conversation: id }, 202);
@@ -387,7 +419,9 @@ const until = async (check: () => boolean, what: string, timeout = 3_000): Promi
 };
 
 const modelShown = (screen: string, model: string): boolean =>
-  screen.split("\n").some((line) => line.length === 100 && line.endsWith(model));
+  screen
+    .split("\n")
+    .some((line) => line.length === 100 && (line.endsWith(model) || line.includes(`${model} • `)));
 
 /** Open the client over a fixture with a fake terminal, and hand back the keys and screen. */
 const launch = async (fixture: Fixture) => {
@@ -796,7 +830,7 @@ describe("current model", () => {
         JSON.stringify({ direction: "forward" }),
         JSON.stringify({ direction: "forward" }),
       ]);
-      await until(() => modelShown(screen(), "plain • high"), "the updated footer");
+      await until(() => modelShown(screen(), "plain • thinking off"), "the updated footer");
       expect(screen()).not.toContain("model deepseek/plain");
 
       // Kitty reports Ctrl+Shift+P distinctly from Ctrl+P.
@@ -895,7 +929,7 @@ describe("current model", () => {
 
       await press(terminal, "\x1b[B");
       await press(terminal, "\r");
-      await until(() => modelShown(screen(), "chat"), "the pending model");
+      await until(() => modelShown(screen(), "chat • high"), "the pending model and thinking");
       expect(fixture.roles).toEqual({});
       expect(fixture.requestsTo("POST", "/api/models/roles/default")).toEqual([]);
       expect(fixture.requestsTo("POST", "/api/models/roles/scope")).toEqual([]);
@@ -909,6 +943,73 @@ describe("current model", () => {
         cwd: project,
         model: chat,
       });
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("thinking changes update a fresh composer's footer before and after choosing a model", async () => {
+    const fixture = new Fixture();
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await until(() => modelShown(screen(), "flash • high"), "the initial configuration");
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("default high"), "the main thinking default");
+      await press(terminal, "\x1b[A");
+      await press(terminal, "\r");
+      await until(() => screen().includes("default medium"), "the saved thinking default");
+      await press(terminal, "\x1b");
+      await until(
+        () => modelShown(screen(), "flash • medium"),
+        "the updated startup configuration",
+      );
+
+      await press(terminal, "/model");
+      await press(terminal, "\r");
+      await until(() => screen().includes("current deepseek/flash"), "the model menu");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\r");
+      await until(() => modelShown(screen(), "chat • medium"), "the explicit model configuration");
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("default medium"), "the thinking menu");
+      await press(terminal, "\x1b[A");
+      await press(terminal, "\r");
+      await until(() => screen().includes("default low"), "the saved low default");
+      await press(terminal, "\x1b");
+      await until(
+        () => modelShown(screen(), "chat • low"),
+        "the explicit model's new thinking level",
+      );
+      expect(fixture.requestsTo("POST", "/api/run")).toEqual([]);
+
+      await press(terminal, "hello");
+      await press(terminal, "\r");
+      await until(
+        () => modelShown(screen(), "chat • low"),
+        "the same configuration after starting",
+      );
+      await until(() => screen().includes("○"), "the new transcript");
+      expect(fixture.conversation(2).thinkingLevel).toBe("low");
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a non-reasoning model shows thinking off before the first message", async () => {
+    const fixture = new Fixture({ roles: roles([plain], plain) });
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await until(() => modelShown(screen(), "plain • thinking off"), "the non-reasoning default");
+      await press(terminal, "hello");
+      await press(terminal, "\r");
+      await until(() => screen().includes("○"), "the new transcript");
+      expect(modelShown(screen(), "plain • thinking off")).toBe(true);
     } finally {
       session.close();
       await fixture.close();
@@ -1127,7 +1228,13 @@ describe("model settings", () => {
 
   test("a worker's /model opens on worker and saves its default without switching its model", async () => {
     const fixture = new Fixture();
-    fixture.conversations.set(2, { id: 2, role: "worker", model: { ...flash }, cwd: "/key/repo" });
+    fixture.conversations.set(2, {
+      id: 2,
+      role: "worker",
+      model: { ...flash },
+      thinkingLevel: "high",
+      cwd: "/key/repo",
+    });
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {

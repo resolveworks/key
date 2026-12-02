@@ -39,7 +39,7 @@ export function provider(
       {
         value: "thinking",
         label: "thinking",
-        description: "set the conversation and child thinking defaults",
+        description: "set each role's thinking default",
       },
       {
         value: "login",

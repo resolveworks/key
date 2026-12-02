@@ -21,12 +21,12 @@ Main, worker, and researcher each have an independent default model and an
 ordered shortlist of scoped models. Defaults and shortlists are separate:
 configure either first, and a default need not belong to the shortlist.
 
-- `/scoped-models`: Tab between the three roles; toggle and reorder shortlist
+- `/scoped-models`: Tab / Shift+Tab between the three roles; toggle and reorder shortlist
   members, then Ctrl+S saves that role’s list. Ctrl+P toggles a provider,
   Ctrl+A enables all models, and Ctrl+X clears the list. Esc discards unsaved edits.
 - `/model`: choose from all available models. Enter changes only the active
   context, or selects the model for the fresh composer’s next conversation.
-  Tab between main, worker, and researcher; Ctrl+S saves that role’s default
+  Tab / Shift+Tab between main, worker, and researcher; Ctrl+S saves that role’s default
   without changing the active model or any shortlist. The picker opens on the
   active context’s role; Esc closes it.
 - Ctrl+P / Ctrl+Shift+P: cycle the active context’s role shortlist. From a model
@@ -41,8 +41,10 @@ missing defaults and unavailable choices fail rather than choosing an alternativ
 Delegation accepts an optional canonical `provider/model-id` from the worker or
 researcher shortlist, or uses that role’s default when omitted. The main agent
 sees both roles’ shortlists and defaults. `/thinking` sets startup thinking levels
-for main conversations and children. Model switches reapply the relevant setting,
-clamped to the selected model’s capabilities.
+independently for main, worker, and researcher, using the same role tabs and
+Tab / Shift+Tab navigation. Model switches reapply the relevant setting, clamped
+to the selected model’s capabilities. The footer shows the selected model and its
+effective thinking level before the first message as well as during a conversation.
 
 ## Host and clients
 

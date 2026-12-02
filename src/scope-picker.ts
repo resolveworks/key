@@ -2,16 +2,7 @@
 // saved.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
-import {
-  Container,
-  type Focusable,
-  getKeybindings,
-  Key,
-  matchesKey,
-  Spacer,
-  Text,
-  type TUI,
-} from "@earendil-works/pi-tui";
+import { Key, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import { FilterList } from "./filter-list.ts";
 import {
   type ModelInfo,
@@ -20,13 +11,12 @@ import {
   ROLES,
   type Role,
   type RoleModels,
-  roleLabel,
 } from "./models.ts";
+import { RolePicker } from "./role-picker.ts";
 import { style } from "./theme.ts";
 
 type TargetState = {
   readonly role: Role;
-  readonly label: string;
   readonly default?: ModelRef;
   draft: ModelRef[];
   saved: ModelRef[];
@@ -54,15 +44,10 @@ const searchText = (row: Row): string =>
     ? modelName(row.ref)
     : `${row.model.provider} ${row.model.provider}/${row.model.id} ${row.model.id}${row.model.name === "" ? "" : ` ${row.model.name}`}`;
 
-export class ScopePicker extends Container implements Focusable {
-  readonly capturesViewportInput = true;
-
+export class ScopePicker extends RolePicker {
   #models: readonly ModelInfo[];
   #states: readonly TargetState[];
-  #index = 0;
   #onSave: (target: Role, scope: readonly ModelRef[]) => void;
-  #header = new Text("", 0, 0);
-  #hint = new Text("", 0, 0);
   #list: FilterList<Row>;
 
   constructor(
@@ -72,13 +57,12 @@ export class ScopePicker extends Container implements Focusable {
     onSave: (target: Role, scope: readonly ModelRef[]) => void,
     onCancel: () => void,
   ) {
-    super();
+    super(tui, "root");
     this.#models = models;
     this.#states = ROLES.map((role) => {
       const configured = roles[role];
       return {
         role,
-        label: roleLabel(role),
         ...(configured?.default === undefined ? {} : { default: configured.default }),
         draft: cloneScope(configured?.scope ?? []),
         saved: cloneScope(configured?.scope ?? []),
@@ -94,20 +78,11 @@ export class ScopePicker extends Container implements Focusable {
       onSelect: () => this.#toggleMember(),
       onCancel,
     });
-    this.addChild(new Spacer(1));
-    this.addChild(this.#header);
-    this.addChild(this.#list);
-    this.addChild(new Spacer(1));
-    this.addChild(this.#hint);
-    this.#refresh();
-  }
-
-  get focused(): boolean {
-    return this.#list.focused;
-  }
-
-  set focused(value: boolean) {
-    this.#list.focused = value;
+    this.mount(
+      this.#list,
+      "enter toggle · ctrl+p provider · ctrl+a all · ctrl+x clear · alt+up/down reorder · ctrl+s save",
+    );
+    this.refresh();
   }
 
   /** Reflect a scope the host accepted. */
@@ -116,11 +91,10 @@ export class ScopePicker extends Container implements Focusable {
     if (state === undefined) throw new Error(`no role target ${target}`);
     state.draft = cloneScope(scope);
     state.saved = cloneScope(scope);
-    this.#refresh();
+    this.refresh();
   }
 
-  handleInput(data: string): void {
-    const kb = getKeybindings();
+  protected input(data: string): void {
     if (matchesKey(data, Key.ctrl("s"))) {
       this.#save();
       return;
@@ -145,16 +119,11 @@ export class ScopePicker extends Container implements Focusable {
       this.#move(1);
       return;
     }
-    if (kb.matches(data, "tui.input.tab")) {
-      this.#index = (this.#index + 1) % this.#states.length;
-      this.#refresh();
-      return;
-    }
-    this.#list.handleInput(data);
+    super.input(data);
   }
 
   get #state(): TargetState {
-    return this.#states[this.#index];
+    return this.#states[ROLES.indexOf(this.role)];
   }
 
   #save(): void {
@@ -169,7 +138,7 @@ export class ScopePicker extends Container implements Focusable {
     const index = draft.findIndex((ref) => modelKey(ref) === key);
     if (index < 0) draft.push({ ...row.ref });
     else draft.splice(index, 1);
-    this.#refresh();
+    this.refresh();
   }
 
   #toggleProvider(): void {
@@ -192,7 +161,7 @@ export class ScopePicker extends Container implements Focusable {
         draft.push(ref);
       }
     }
-    this.#refresh();
+    this.refresh();
   }
 
   #enableAll(): void {
@@ -205,12 +174,12 @@ export class ScopePicker extends Container implements Focusable {
       present.add(key);
       draft.push(ref);
     }
-    this.#refresh();
+    this.refresh();
   }
 
   #clear(): void {
     this.#state.draft = [];
-    this.#refresh();
+    this.refresh();
   }
 
   #move(delta: -1 | 1): void {
@@ -224,7 +193,7 @@ export class ScopePicker extends Container implements Focusable {
     if (next < 0 || next >= draft.length) return;
     [draft[index], draft[next]] = [draft[next], draft[index]];
     this.#list.select(key);
-    this.#refresh();
+    this.refresh();
   }
 
   #rowsFor(state: TargetState): readonly Row[] {
@@ -254,37 +223,13 @@ export class ScopePicker extends Container implements Focusable {
     return `${member} ${label}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}`;
   }
 
-  #headerText(state: TargetState): string {
-    const tabs = this.#states
-      .map((candidate) =>
-        candidate.role === state.role
-          ? style.accent(`[${candidate.label}]`)
-          : style.muted(candidate.label),
-      )
-      .join("  ");
+  protected refresh(): void {
+    const state = this.#state;
     const detail = state.default === undefined ? "(unset)" : modelName(state.default);
     const dirty = sameScope(state.draft, state.saved) ? "" : " · unsaved";
-    return `${style.muted("scope")}  ${tabs}  ${style.muted("·")}  ${style.muted("default")} ${style.accent(detail)}  ${style.muted(`${state.draft.length} scoped${dirty}`)}`;
-  }
-
-  #hintText(): string {
-    const keys = [
-      "tab role",
-      "enter toggle",
-      "ctrl+p provider",
-      "ctrl+a all",
-      "ctrl+x clear",
-      "alt+up/down reorder",
-      "ctrl+s save",
-      "esc cancel",
-    ];
-    return style.muted(keys.join(" · "));
-  }
-
-  #refresh(): void {
-    const state = this.#state;
-    this.#header.setText(this.#headerText(state));
-    this.#hint.setText(this.#hintText());
+    this.setDetail(
+      `${style.muted("default")} ${style.accent(detail)}  ${style.muted(`${state.draft.length} scoped${dirty}`)}`,
+    );
     this.#list.rebuild(this.#rowsFor(state));
   }
 }

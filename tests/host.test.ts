@@ -193,22 +193,40 @@ describe("host", () => {
     ]);
   });
 
-  test("the host answers the two thinking defaults, high until /thinking sets them", async () => {
+  test("each role has an independent thinking default, high until /thinking sets it", async () => {
     expect(await (await app.request("/api/thinking")).json()).toEqual({
-      defaults: { conversation: "high", child: "high" },
+      defaults: { root: "high", worker: "high", researcher: "high" },
     });
-    expect((await setThinking("conversation", "low")).status).toBe(202);
+    expect((await setThinking("root", "low")).status).toBe(202);
+    expect((await setThinking("worker", "minimal")).status).toBe(202);
+    expect((await setThinking("researcher", "medium")).status).toBe(202);
     expect(await (await app.request("/api/thinking")).json()).toEqual({
-      defaults: { conversation: "low", child: "high" },
-    });
-    expect((await setThinking("child", "minimal")).status).toBe(202);
-    expect(await (await app.request("/api/thinking")).json()).toEqual({
-      defaults: { conversation: "low", child: "minimal" },
+      defaults: { root: "low", worker: "minimal", researcher: "medium" },
     });
   });
 
+  test("the catalog previews the same thinking level a fresh conversation starts on", async () => {
+    for (const level of ["low", "xhigh"] as const) {
+      await setThinking("root", level);
+      const { models } = await host.modelSettings();
+      expect(models.map(({ thinkingLevel }) => thinkingLevel)).toEqual([
+        level === "low" ? "low" : "high",
+        level === "low" ? "low" : "high",
+        "off",
+      ]);
+      for (const model of models) {
+        faux.setResponses([fauxAssistantMessage("hello")]);
+        const id = await host.run(cwd, "hello", {
+          model: { provider: model.provider, modelId: model.id },
+        });
+        expect((await agentOf(id))?.thinkingLevel).toBe(model.thinkingLevel);
+        await answered(id, "hello");
+      }
+    }
+  });
+
   test("an unknown thinking level is rejected", async () => {
-    const response = await setThinking("conversation", "loud");
+    const response = await setThinking("root", "loud");
     expect(response.status).toBe(500);
     expect(await response.text()).toContain("/level");
   });
@@ -271,8 +289,9 @@ describe("host", () => {
     expect((await setRole("root", [chat], chat)).status).toBe(202);
     expect((await setRole("worker", [plain], plain)).status).toBe(202);
     expect((await setRole("researcher", [flash], flash)).status).toBe(202);
-    expect((await setThinking("conversation", "low")).status).toBe(202);
-    expect((await setThinking("child", "minimal")).status).toBe(202);
+    expect((await setThinking("root", "low")).status).toBe(202);
+    expect((await setThinking("worker", "minimal")).status).toBe(202);
+    expect((await setThinking("researcher", "medium")).status).toBe(202);
 
     const delegated = fauxAssistantMessage(
       [
@@ -298,7 +317,7 @@ describe("host", () => {
     expect((await agentOf(idOf(listed, "kick off")))?.thinkingLevel).toBe("low");
     // The plain worker clamps the child's thinking target to off.
     expect((await agentOf(idOf(listed, "a")))?.thinkingLevel).toBe("off");
-    expect((await agentOf(idOf(listed, "look into b")))?.thinkingLevel).toBe("minimal");
+    expect((await agentOf(idOf(listed, "look into b")))?.thinkingLevel).toBe("medium");
   });
 
   test("a root and its child run with their own instructions", async () => {
@@ -328,8 +347,8 @@ describe("host", () => {
   });
 
   test("the thinking defaults are clamped to each conversation's model", async () => {
-    expect((await setThinking("conversation", "xhigh")).status).toBe(202);
-    expect((await setThinking("child", "xhigh")).status).toBe(202);
+    expect((await setThinking("root", "xhigh")).status).toBe(202);
+    expect((await setThinking("worker", "xhigh")).status).toBe(202);
     await host.setRoleScope("worker", [plain]);
     await host.setRoleDefault("worker", plain);
 
@@ -413,12 +432,12 @@ describe("host", () => {
     expect((await getModels()).roles.worker).toEqual({ scope: [plain, chat], default: chat });
   });
 
-  test("a delegated child switches on its child thinking target without saving its role's default", async () => {
+  test("a delegated child switches on its role's thinking target without saving its model default", async () => {
     expect((await setRole("root", [flash, chat], flash)).status).toBe(202);
     expect((await setRole("worker", [plain, chat], plain)).status).toBe(202);
     expect((await setRole("researcher", [plain], plain)).status).toBe(202);
-    expect((await setThinking("conversation", "xhigh")).status).toBe(202);
-    expect((await setThinking("child", "low")).status).toBe(202);
+    expect((await setThinking("root", "xhigh")).status).toBe(202);
+    expect((await setThinking("worker", "low")).status).toBe(202);
 
     const answer = route(turn("summed"), { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
@@ -549,7 +568,7 @@ describe("host", () => {
 
   test("switching models clamps to the role's thinking target and restores it on the way back", async () => {
     await setRole("root", [flash, plain], flash);
-    expect((await setThinking("conversation", "xhigh")).status).toBe(202);
+    expect((await setThinking("root", "xhigh")).status).toBe(202);
     const id = await startRun("hello");
     await answered(id, "hello");
     expect((await agentOf(id))?.thinkingLevel).toBe("high");
@@ -1378,12 +1397,12 @@ describe("host", () => {
     return conversation;
   }
 
-  /** Set one target's thinking level, as `/thinking` does. */
-  async function setThinking(target: string, level: string): Promise<Response> {
+  /** Set one role's thinking level, as `/thinking` does. */
+  async function setThinking(role: string, level: string): Promise<Response> {
     return await app.request("/api/thinking", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ target, level }),
+      body: JSON.stringify({ role, level }),
     });
   }
 

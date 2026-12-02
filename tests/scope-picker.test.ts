@@ -28,6 +28,7 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   id,
   name,
   contextWindow: 4096,
+  thinkingLevel: "high",
 });
 
 const catalog = [
@@ -105,6 +106,24 @@ describe("ScopePicker", () => {
     expect(screen).toContain("[ ] pro (Pro) [deepseek]");
     picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenLastCalledWith("root", [sonnet]);
+  });
+
+  test("shift+tab cycles backward and preserves each role's staged scope", () => {
+    const { picker, onSave } = open([
+      roleTarget("root", "Main", [pro]),
+      roleTarget("researcher", "Researcher", [sonnet]),
+    ]);
+    picker.handleInput(ENTER);
+    for (const role of ["researcher", "worker", "main"]) {
+      picker.handleInput("\x1b[Z");
+      expect(drawn(picker)).toContain(`[${role}]`);
+      picker.handleInput(CTRL_S);
+    }
+    expect(onSave.mock.calls).toEqual([
+      ["researcher", [sonnet]],
+      ["worker", []],
+      ["root", []],
+    ]);
   });
 
   test("save saves only the shortlist, with no default required", () => {

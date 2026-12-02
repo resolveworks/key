@@ -47,7 +47,6 @@ import { api } from "./api.ts";
 import { FileCredentialStore } from "./auth.ts";
 import { authFile, bind, dataDir, port, sessionFile } from "./config.ts";
 import { targetCwd } from "./cwd.ts";
-import type { Target } from "./defaults.ts";
 import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
 import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
@@ -82,12 +81,6 @@ const SeenDoc = defineDoc<{ seen: number[] }>({
   // Changed rarely and tiny: store each change as a base, never a long delta chain.
   checkpointWhen: () => true,
 });
-
-/** The available catalog and the ref keys a role or conversation may name. */
-type Catalog = {
-  readonly models: readonly ModelInfo[];
-  readonly refs: ReadonlySet<string>;
-};
 
 /** What the host runs on, resolved before the host is constructed. */
 export type HostOptions = {
@@ -202,24 +195,37 @@ export class Host {
     readonly roles: RoleModels;
     readonly models: readonly ModelInfo[];
   }> {
-    const [catalog, roles] = await Promise.all([this.#catalog(), this.#stored(RoleModelsDoc)]);
-    return { roles, models: catalog.models };
-  }
-
-  /** The levels new conversations and their children run at: `/thinking`'s choices, else the
-   * default. */
-  async thinkingDefaults(): Promise<Required<ThinkingDefaults>> {
-    const defaults = await this.#stored(ThinkingDefaultsDoc);
+    const [models, roles, thinking] = await Promise.all([
+      this.#options.models.getAvailable(),
+      this.#stored(RoleModelsDoc),
+      this.thinkingDefaults(),
+    ]);
     return {
-      conversation: defaults.conversation ?? DEFAULT_THINKING_LEVEL,
-      child: defaults.child ?? DEFAULT_THINKING_LEVEL,
+      roles,
+      models: models.map((model) => ({
+        provider: model.provider,
+        id: model.id,
+        name: model.name,
+        contextWindow: model.contextWindow,
+        thinkingLevel: clampThinkingLevel(model, thinking.root),
+      })),
     };
   }
 
-  /** Set one target's level; each conversation clamps it to what its model supports. */
-  async setThinkingDefault(target: Target, level: ModelThinkingLevel): Promise<void> {
+  /** The thinking target new conversations of each role start with. */
+  async thinkingDefaults(): Promise<Required<ThinkingDefaults>> {
+    const defaults = await this.#stored(ThinkingDefaultsDoc);
+    return {
+      root: defaults.root ?? DEFAULT_THINKING_LEVEL,
+      worker: defaults.worker ?? DEFAULT_THINKING_LEVEL,
+      researcher: defaults.researcher ?? DEFAULT_THINKING_LEVEL,
+    };
+  }
+
+  /** Set one role's target; each conversation clamps it to what its model supports. */
+  async setThinkingDefault(role: Role, level: ModelThinkingLevel): Promise<void> {
     await this.#harness.commit(async (tx) => {
-      (await tx.doc(ThinkingDefaultsDoc))[target] = level;
+      (await tx.doc(ThinkingDefaultsDoc))[role] = level;
     }, context);
   }
 
@@ -417,31 +423,23 @@ export class Host {
     return model;
   }
 
-  /** The models of authenticated providers, with the keys a stored ref must match. */
-  async #catalog(): Promise<Catalog> {
+  /** The keys of authenticated models a stored ref may name. */
+  async #catalog(): Promise<ReadonlySet<string>> {
     const models = await this.#options.models.getAvailable();
-    return {
-      models: models.map(({ provider, id, name, contextWindow }) => ({
-        provider,
-        id,
-        name,
-        contextWindow,
-      })),
-      refs: new Set(models.map(({ provider, id }) => modelKey({ provider, modelId: id }))),
-    };
+    return new Set(models.map(({ provider, id }) => modelKey({ provider, modelId: id })));
   }
 
   /** A ref from the available catalog, or the failure that says why it cannot be selected now. */
-  #requireAvailable(catalog: Catalog, ref: ModelRef): void {
-    if (catalog.refs.has(modelKey(ref))) return;
+  #requireAvailable(catalog: ReadonlySet<string>, ref: ModelRef): void {
+    if (catalog.has(modelKey(ref))) return;
     this.#model(ref);
     throw new Error(`model ${modelName(ref)} is not available`);
   }
 
-  /** The level a role's conversations start at: the root's own target, or the child target. */
+  /** The level a role's conversations start at. */
   async #thinkingFor(tx: Tx, role: Role): Promise<ModelThinkingLevel> {
     const defaults = await tx.doc(ThinkingDefaultsDoc);
-    return defaults[role === "root" ? "conversation" : "child"] ?? DEFAULT_THINKING_LEVEL;
+    return defaults[role] ?? DEFAULT_THINKING_LEVEL;
   }
 
   /** A conversation's stored role and current model, with its model present. */

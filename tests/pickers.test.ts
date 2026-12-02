@@ -3,7 +3,6 @@
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
-import type { Target } from "../src/defaults.ts";
 import { ModelPicker } from "../src/model-picker.ts";
 import type { ModelInfo, Role, RoleModels } from "../src/models.ts";
 import { THINKING_LEVELS, type ThinkingDefaults } from "../src/thinking.ts";
@@ -13,6 +12,7 @@ import { ThinkingPicker } from "../src/thinking-picker.ts";
 const tui = { requestRender: () => undefined } as unknown as TUI;
 
 const TAB = "\t";
+const SHIFT_TAB = "\x1b[Z";
 const ENTER = "\r";
 const ESCAPE = "\x1b";
 const DOWN = "\x1b[B";
@@ -27,6 +27,7 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   id,
   name,
   contextWindow: 4096,
+  thinkingLevel: "high",
 });
 
 /** One catalog in the caller's order: the pickers keep it. */
@@ -164,6 +165,19 @@ describe("ModelPicker", () => {
     expect(onSave).toHaveBeenLastCalledWith("researcher", expect.objectContaining({ id: "flash" }));
   });
 
+  test("shift+tab walks backward through all roles and wraps", () => {
+    const { picker, onSave } = open({ roles: { researcher: { scope: [], default: sonnet } } });
+    for (const role of ["researcher", "worker", "main"]) {
+      picker.handleInput(SHIFT_TAB);
+      expect(drawn(picker)).toContain(`[${role}]`);
+      picker.handleInput(CTRL_S);
+    }
+    expect(onSave.mock.calls.map(([role]) => role)).toEqual(["researcher", "worker", "root"]);
+    expect(onSave.mock.calls[0][1]).toMatchObject({ id: "sonnet" });
+    picker.handleInput(TAB);
+    expect(drawn(picker)).toContain("[worker]");
+  });
+
   test("an accepted default lands in the header and stays the selection", () => {
     const { picker, onSave } = open({ current: pro });
     picker.setDefault("root", pro);
@@ -200,18 +214,18 @@ describe("ModelPicker", () => {
 });
 
 describe("ThinkingPicker", () => {
-  const open = (defaults: ThinkingDefaults = {}, target: Target = "conversation") => {
+  const open = (defaults: ThinkingDefaults = {}, role: Role = "root") => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
-    const picker = new ThinkingPicker(tui, defaults, target, onSelect, onCancel);
+    const picker = new ThinkingPicker(tui, defaults, role, onSelect, onCancel);
     return { picker, onSelect, onCancel };
   };
 
-  test("the header names both defaults, an unset one running at pi's own level", () => {
-    const screen = drawn(open({ conversation: "low" }).picker);
-    expect(screen).toContain("conversations low");
-    expect(screen).toContain("children high");
-    expect(screen).toContain("→ conversations");
+  test("the same role tabs as models, with the selected role's default", () => {
+    const screen = drawn(open({ root: "low" }).picker);
+    expect(screen).toContain("role  [main]  worker  researcher");
+    expect(screen).toContain("default low");
+    expect(screen).toContain("tab/shift+tab role");
   });
 
   test("every level pi-ai knows is a row", () => {
@@ -219,34 +233,43 @@ describe("ThinkingPicker", () => {
     for (const level of THINKING_LEVELS) expect(screen).toContain(level);
   });
 
-  test("tab moves the target the hint names", () => {
-    const { picker } = open({ conversation: "low" });
-    picker.handleInput(TAB);
-    expect(drawn(picker)).toContain("→ children");
+  test("tab and shift+tab select each role's own default and wrap", () => {
+    const { picker, onSelect } = open({ root: "low", worker: "minimal", researcher: "max" });
+    for (const [key, role, level] of [
+      [SHIFT_TAB, "researcher", "max"],
+      [SHIFT_TAB, "worker", "minimal"],
+      [TAB, "researcher", "max"],
+      [TAB, "root", "low"],
+    ]) {
+      picker.handleInput(key);
+      picker.handleInput(ENTER);
+      expect(onSelect).toHaveBeenLastCalledWith(role, level);
+    }
   });
 
-  test("enter hands the current target the level it is on; escape leaves without one", () => {
-    const { picker, onSelect, onCancel } = open({ conversation: "low" });
-    picker.handleInput(DOWN); // the level below the target's default
+  test("enter saves the highlighted level for its role; escape leaves without saving", () => {
+    const { picker, onSelect, onCancel } = open({ root: "low" });
+    picker.handleInput(DOWN);
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith("conversation", "medium");
-    // Off a target with no default it runs at pi's own.
+    expect(onSelect).toHaveBeenCalledWith("root", "medium");
     picker.handleInput(TAB);
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenLastCalledWith("child", "high");
+    expect(onSelect).toHaveBeenLastCalledWith("worker", "high");
     picker.handleInput(ESCAPE);
     expect(onCancel).toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  test("a saved level lands in the header and stays the selection", () => {
-    const { picker, onSelect } = open();
-    picker.setDefault("child", "max");
-    const screen = drawn(picker);
-    expect(screen).toContain("children max");
-    expect(screen).toContain("conversations high");
-    expect(screen).toContain("→ children");
+  test("a saved level stays selected without a late save moving another role's tab", () => {
+    const { picker, onSelect } = open({}, "worker");
+    picker.setDefault("worker", "max");
+    expect(drawn(picker)).toContain("default max");
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith("child", "max");
+    expect(onSelect).toHaveBeenCalledWith("worker", "max");
+    picker.handleInput(TAB);
+    picker.setDefault("worker", "low");
+    expect(drawn(picker)).toContain("[researcher]");
+    picker.handleInput(ENTER);
+    expect(onSelect).toHaveBeenLastCalledWith("researcher", "high");
   });
 });
