@@ -37,6 +37,7 @@ import { type ClientResponse, hc } from "hono/client";
 import type { ResponseFormat } from "hono/types";
 import { EventSource } from "undici";
 import type { api } from "./api.ts";
+import { TranscriptReplica } from "./client-transcript.ts";
 import type { FilterList } from "./filter-list.ts";
 import { dot, Footer, type Stats } from "./footer.ts";
 import type { Summary } from "./host.ts";
@@ -57,6 +58,7 @@ import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
+import type { TranscriptSnapshotV1 } from "./transcript-wire.ts";
 import { forkable, forkPoint, treePicker } from "./tree.ts";
 
 const RECONNECT_MS = 250;
@@ -134,8 +136,7 @@ export async function open(
   const drafts = new Map<Name, string>();
   let summaries: readonly Summary[] = [];
   let view: TranscriptView | undefined;
-  let history: ConversationTranscript | undefined;
-  let incoming: Promise<void> = Promise.resolve();
+  let watchError: string | undefined;
   let stats: Stats | undefined;
   let contextTokens = 0;
   let defaultConfiguration: ModelConfiguration | undefined;
@@ -194,7 +195,7 @@ export async function open(
   tui.addChild(dock);
   tui.addChild(footer);
 
-  let watching: { readonly stop: () => void } | undefined;
+  let stopWatching: (() => void) | undefined;
   let watchedId: number | undefined;
 
   const show = (components: readonly Component[]): void => {
@@ -213,50 +214,68 @@ export async function open(
   const syncWatch = (): void => {
     const id = openConversation();
     if (id === watchedId) return;
-    watching?.stop();
-    watching = undefined;
+    stopWatching?.();
+    stopWatching = undefined;
     watchedId = id;
     view = undefined;
-    history = undefined;
-    incoming = Promise.resolve();
+    watchError = undefined;
     stats = undefined;
     contextTokens = 0;
     if (id === undefined) return;
-    const current = new ConversationTranscript(async (query, limit) => {
-      const response = await call(() =>
-        client.api.conversations[":id"].entries.$get({
-          param: { id: String(id) },
-          query: {
-            limit: String(limit),
-            ...(query.minEntryId === undefined ? {} : { minEntryId: query.minEntryId }),
-            ...(query.maxEntryId === undefined ? {} : { maxEntryId: query.maxEntryId }),
-            ...(query.order === undefined ? {} : { order: query.order }),
-          },
-        }),
+    const abort = new AbortController();
+    const { signal } = abort;
+    const history = new ConversationTranscript(async (query, limit) => {
+      const response = await call(
+        () =>
+          client.api.conversations[":id"].entries.$get(
+            {
+              param: { id: String(id) },
+              query: {
+                limit: String(limit),
+                ...(query.minEntryId === undefined ? {} : { minEntryId: query.minEntryId }),
+                ...(query.maxEntryId === undefined ? {} : { maxEntryId: query.maxEntryId }),
+                ...(query.order === undefined ? {} : { order: query.order }),
+              },
+            },
+            { init: { signal } },
+          ),
+        signal,
       );
       // Hono's `JSONParsed` flattens the page's recursive `JsonValue` and its discriminated message
       // union, so what it infers is not the host's `Page`: this one answer the client names itself.
       return (await response.json()) as Page<EntryRecord, Cursor>;
     });
-    history = current;
+    let incoming = Promise.resolve();
     const url = client.api.conversations[":id"].$url({ param: { id: String(id) } });
-    watching = {
-      stop: follow<Frame>(url, (frame) => {
+    const stop = followTranscript(
+      url,
+      (frame) => {
         incoming = incoming
           .then(async () => {
-            if (history !== current) return;
-            view = current.merge(frame.view);
-            stats = frame.stats ?? stats;
+            if (signal.aborted) return;
+            // Durable carries branded IDs and narrower provider types than the JSON schema.
+            view = history.merge(frame.view as unknown as ConversationView);
+            stats = frame.stats;
             contextTokens = frame.contextTokens;
             notice = undefined;
             render();
-            const loaded = await loadMissing(current, view);
-            if (history !== current) return;
+            const loaded = await loadMissing(history, view);
+            if (signal.aborted) return;
             view = loaded;
             render();
           })
-          .catch(fail);
-      }),
+          .catch((error) => {
+            if (!signal.aborted) fail(error);
+          });
+      },
+      (error) => {
+        watchError = String(error);
+        render();
+      },
+    );
+    stopWatching = () => {
+      stop();
+      abort.abort();
     };
   };
 
@@ -306,6 +325,7 @@ export async function open(
         show(transcript(view));
         if (stats !== undefined) footer.watch(view, stats, contextTokens);
       }
+      if (watchError !== undefined) document.addChild(new Text(style.error(watchError), 0, 0));
     }
     if (notice !== undefined) document.addChild(new Text(style.error(notice), 0, 0));
     tui.requestRender();
@@ -635,7 +655,7 @@ export async function open(
   };
 
   const quit = (): void => {
-    watching?.stop();
+    stopWatching?.();
     tui.stop({ preserveScreen: false });
     process.exit(0);
   };
@@ -933,7 +953,7 @@ export async function open(
 
   return {
     close: () => {
-      watching?.stop();
+      stopWatching?.();
       loginWatch?.();
       stopSummaries();
       process.stdout.off("resize", resize);
@@ -1056,41 +1076,72 @@ async function loadMissing(
   }
 }
 
-type Frame = {
-  readonly view: ConversationView;
-  readonly stats?: Stats;
-  readonly contextTokens: number;
-};
+function followTranscript(
+  url: URL,
+  onFrame: (frame: TranscriptSnapshotV1) => void,
+  onFailure: (error: unknown) => void,
+): () => void {
+  url.searchParams.set("stream", "json-patch-v1");
+  return followSource(url, (source, stop) => {
+    const replica = new TranscriptReplica();
+    for (const event of ["snapshot", "patch", "message"]) {
+      source.addEventListener(event, (message) => {
+        if (source.readyState === source.CLOSED) return;
+        try {
+          onFrame(replica.read(event, (message as MessageEvent).data));
+        } catch (error) {
+          stop();
+          onFailure(error);
+        }
+      });
+    }
+  });
+}
 
-/** Follow an SSE endpoint as typed frames, reconnecting whenever the host restarts. */
 function follow<T>(url: URL, onFrame: (frame: T) => void): () => void {
+  return followSource(url, (source) => {
+    source.onmessage = (message) => onFrame(JSON.parse(message.data) as T);
+  });
+}
+
+/** Reconnect on transport loss, not on a bad transcript event. */
+function followSource(
+  url: URL,
+  listen: (source: EventSource, stop: () => void) => void,
+): () => void {
   let stopped = false;
   let current: EventSource | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  const stop = (): void => {
+    stopped = true;
+    clearTimeout(retry);
+    current?.close();
+    current = undefined;
+  };
   const attach = (): void => {
     if (stopped) return;
     const source = new EventSource(url);
     current = source;
-    source.onmessage = (message) => onFrame(JSON.parse(message.data) as T);
     source.onerror = () => {
+      if (current !== source) return;
+      current = undefined;
       source.close();
       retry = setTimeout(attach, RECONNECT_MS);
     };
+    listen(source, stop);
   };
   attach();
-  return () => {
-    stopped = true;
-    clearTimeout(retry);
-    current?.close();
-  };
+  return stop;
 }
 
 /** Run one client call, retrying only a restarting one, and hand back the answer itself: the RPC
  * client already knows its shape, so a call site reads it as `.json()` rather than re-declaring it. */
 async function call<O, S extends number, F extends ResponseFormat>(
   request: () => Promise<ClientResponse<O, S, F>>,
+  signal?: AbortSignal,
 ): Promise<ClientResponse<O, S, F>> {
   for (;;) {
+    signal?.throwIfAborted();
     try {
       const response = await request();
       if (!response.ok)
@@ -1099,7 +1150,7 @@ async function call<O, S extends number, F extends ResponseFormat>(
     } catch (error) {
       // A restarting host refuses the connection; anything else is a real failure.
       if (!(error instanceof TypeError)) throw error;
-      await delay(RECONNECT_MS);
+      await delay(RECONNECT_MS, undefined, { signal });
     }
   }
 }

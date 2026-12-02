@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ModelRef, TranscriptView } from "@earendil-works/pi-durable";
+import type { ModelRef } from "@earendil-works/pi-durable";
 import {
   stripTerminalSequences,
   type Terminal,
@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { type ServerType, serve } from "@hono/node-server";
 import { Hono } from "hono";
-import { streamSSE } from "hono/streaming";
+import { type SSEStreamingApi, streamSSE } from "hono/streaming";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cycle, freshCwd, inheritCwd, keybinds, open, rows, stepList } from "../src/client.ts";
 import { dot } from "../src/footer.ts";
@@ -20,6 +20,7 @@ import type { Summary } from "../src/host.ts";
 import { type ModelInfo, modelKey, nextInScope, type RoleModels } from "../src/models.ts";
 import { style } from "../src/theme.ts";
 import type { ThinkingDefaults } from "../src/thinking.ts";
+import type { TranscriptSnapshotV1 } from "../src/transcript-wire.ts";
 
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
@@ -91,7 +92,17 @@ type Conversation = {
   readonly cwd: string;
 };
 
-type Logged = { readonly method: string; readonly path: string; readonly body: string };
+type Logged = {
+  readonly method: string;
+  readonly path: string;
+  readonly search: string;
+  readonly body: string;
+};
+
+type WireEntry = TranscriptSnapshotV1["view"]["entries"][number];
+
+const send = (stream: SSEStreamingApi, event: string | undefined, payload: unknown) =>
+  stream.writeSSE({ event, data: JSON.stringify(payload) });
 
 /** The client's host, faked at the HTTP surface: the model domain it reads and the endpoints it
  * writes, plus one summary and one transcript to open. */
@@ -107,6 +118,8 @@ class Fixture {
   roleSaveDelay = 0;
   rejectConversationSave = false;
   rejectRoleSave = false;
+  watch?: (stream: SSEStreamingApi) => Promise<void>;
+  page?: (signal: AbortSignal) => readonly WireEntry[] | Promise<readonly WireEntry[]>;
   #server: ServerType | undefined;
   #base = "";
   #nextId = 2;
@@ -157,28 +170,27 @@ class Fixture {
     return this.requests.filter((logged) => logged.method === method && logged.path === path);
   }
 
-  #record(method: string, path: string, body: string): void {
-    this.requests.push({ method, path, body });
-  }
-
   #broadcast(id: number): void {
     for (const listener of this.#watchers.get(id) ?? []) listener();
   }
 
-  #view(id: number): TranscriptView {
+  snapshot(id = 1): TranscriptSnapshotV1 {
     const conversation = this.conversation(id);
     return {
-      conversation: { id } as TranscriptView["conversation"],
-      entries: [],
-      items: [],
-      docs: {
-        "pi.agent": {
-          cwd: conversation.cwd,
-          model: { ...conversation.model },
-          thinkingLevel: conversation.thinkingLevel,
+      view: {
+        conversation: { id },
+        entries: [],
+        docs: {
+          "pi.agent": {
+            cwd: conversation.cwd,
+            model: { ...conversation.model },
+            thinkingLevel: conversation.thinkingLevel,
+          },
         },
       },
-    } as unknown as TranscriptView;
+      stats: this.#stats(id),
+      contextTokens: 0,
+    };
   }
 
   #stats(id: number): { readonly contextWindow: number } {
@@ -206,7 +218,12 @@ class Fixture {
   #routes(): void {
     this.app.use("*", async (c, next) => {
       const body = c.req.method === "GET" ? undefined : await c.req.raw.clone().text();
-      this.#record(c.req.method, c.req.path, body ?? "");
+      this.requests.push({
+        method: c.req.method,
+        path: c.req.path,
+        search: new URL(c.req.url).search,
+        body: body ?? "",
+      });
       await next();
     });
 
@@ -251,9 +268,16 @@ class Fixture {
       }),
     );
 
+    this.app.get("/api/conversations/:id/entries", async (c) =>
+      c.json({ items: (await this.page?.(c.req.raw.signal)) ?? [] }),
+    );
+
     this.app.get("/api/conversations/:id", (c) => {
       const id = Number(c.req.param("id"));
+      const watch = this.watch;
+      if (watch !== undefined) return streamSSE(c, watch);
       return streamSSE(c, async (stream) => {
+        let first = true;
         let dirty = true;
         const listener = (): void => {
           dirty = true;
@@ -267,13 +291,16 @@ class Fixture {
         while (!stream.aborted) {
           if (dirty) {
             dirty = false;
-            await stream.writeSSE({
-              data: JSON.stringify({
-                view: this.#view(id),
-                stats: this.#stats(id),
-                contextTokens: 0,
-              }),
-            });
+            const frame = this.snapshot(id);
+            if (first) {
+              first = false;
+              await send(stream, "snapshot", frame);
+            } else {
+              await send(stream, "patch", [
+                { op: "replace", path: "/view/docs/pi.agent", value: frame.view.docs["pi.agent"] },
+                { op: "replace", path: "/stats", value: frame.stats },
+              ]);
+            }
           }
           await stream.sleep(20);
         }
@@ -443,10 +470,14 @@ const press = async (terminal: FakeTerminal, data: string): Promise<void> => {
   await sleep(5);
 };
 
-const openTranscript = async (terminal: FakeTerminal, screen: () => string): Promise<void> => {
+const selectTranscript = async (terminal: FakeTerminal, screen: () => string): Promise<void> => {
   await press(terminal, "\x0c");
   await until(() => screen().includes("conversation 1"), "the list");
   await press(terminal, "\r");
+};
+
+const openTranscript = async (terminal: FakeTerminal, screen: () => string): Promise<void> => {
+  await selectTranscript(terminal, screen);
   await until(() => screen().includes("empty transcript"), "the transcript");
 };
 
@@ -719,6 +750,221 @@ describe("keybinds", () => {
     ]);
     for (const action of Object.keys(keybinds))
       expect(action in TUI_KEYBINDINGS, action).toBe(true);
+  });
+});
+
+describe("transcript streaming", () => {
+  let project: string;
+  let fixture: Fixture;
+  let client: Awaited<ReturnType<typeof launch>>;
+  let connections: SSEStreamingApi[];
+
+  beforeEach(async () => {
+    project = mkdtempSync(join(tmpdir(), "key-client-"));
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    fixture = new Fixture();
+    connections = [];
+    fixture.watch = async (stream) => {
+      connections.push(stream);
+      while (!stream.aborted && !stream.closed) await stream.sleep(20);
+    };
+    await fixture.start();
+    client = await launch(fixture);
+    await selectTranscript(client.terminal, client.screen);
+    await until(() => connections.length === 1, "the transcript watch");
+  });
+
+  afterEach(async () => {
+    client.session.close();
+    await fixture.close();
+    vi.restoreAllMocks();
+    rmSync(project, { recursive: true, force: true });
+  });
+
+  const userEntry = (id: number, content: string): WireEntry => ({
+    id,
+    conversationId: 1,
+    kind: "pi.user",
+    model: [{ role: "user", content }],
+  });
+
+  test("opts in and renders live, footer, and settled changes together", async () => {
+    const [stream] = connections;
+    const frame = fixture.snapshot();
+    expect(fixture.requestsTo("GET", "/api/conversations/1")[0].search).toBe(
+      "?stream=json-patch-v1",
+    );
+    frame.stats.branch = "stream-branch";
+    frame.view.entries = [userEntry(10, "Original question")];
+    frame.view.docs["pi.live"] = {
+      generation: { message: { content: [{ type: "text", text: "Opening draft" }] } },
+    };
+    await send(stream, "snapshot", frame);
+    await until(() => client.screen().includes("Opening draft"), "the live draft");
+    expect(client.screen()).toContain("stream-branch");
+
+    await send(stream, "patch", [
+      {
+        op: "replace",
+        path: "/view/docs/pi.live/generation/message/content/0/text",
+        value: "Updated draft",
+      },
+      { op: "replace", path: "/contextTokens", value: 1280 },
+    ]);
+    await until(() => client.screen().includes("Updated draft"), "the patched draft");
+    expect(client.screen()).toContain("1.0%/128k");
+    expect(client.screen()).toContain("stream-branch");
+
+    const rendered: string[] = [];
+    const request = client.tui.requestRender.bind(client.tui);
+    vi.spyOn(client.tui, "requestRender").mockImplementation(() => {
+      rendered.push(client.screen());
+      request();
+    });
+    const spend = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const settled: WireEntry = {
+      id: 11,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Final stream answer" }],
+          usage: { ...spend, totalTokens: 0, cost: { ...spend, total: 0 } },
+          stopReason: "stop",
+        },
+      ],
+    };
+    await send(stream, "patch", [
+      { op: "replace", path: "/view/entries", value: [...frame.view.entries, settled] },
+      { op: "remove", path: "/view/docs/pi.live/generation" },
+      { op: "replace", path: "/stats", value: { contextWindow: 64000 } },
+    ]);
+    await until(() => client.screen().includes("Final stream answer"), "the settled answer");
+    const withAnswer = rendered.filter((screen) => screen.includes("Final stream answer"));
+    expect(withAnswer.length).toBeGreaterThan(0);
+    for (const screen of withAnswer) {
+      expect(screen.match(/Final stream answer/g)).toHaveLength(1);
+      expect(screen).not.toContain("Updated draft");
+      expect(screen).not.toContain("stream-branch");
+      expect(screen).toContain("2.0%/64k");
+    }
+  });
+
+  test("a reconnect snapshot keeps known history and pages the gap before queued patches", async () => {
+    const [first] = connections;
+    const frame = fixture.snapshot();
+    frame.view.entries = [userEntry(10, "Known history")];
+    await send(first, "snapshot", frame);
+    await until(() => client.screen().includes("Known history"), "the first window");
+    await first.close();
+    await until(() => connections.length === 2, "the reconnect");
+
+    const page = Promise.withResolvers<readonly WireEntry[]>();
+    fixture.page = () => page.promise;
+    const [, second] = connections;
+    const snapshot = fixture.snapshot();
+    snapshot.view.before = 14;
+    snapshot.view.entries = [userEntry(15, "Reconnect window")];
+    await send(second, "snapshot", snapshot);
+    await send(second, "patch", [
+      { op: "add", path: "/view/entries/-", value: userEntry(16, "Queued revision") },
+    ]);
+    try {
+      await until(() => client.screen().includes("loading missed entries"), "the history gap");
+      expect(client.screen()).toContain("Known history");
+      expect(client.screen()).toContain("Reconnect window");
+      expect(client.screen()).not.toContain("Queued revision");
+    } finally {
+      page.resolve([userEntry(14, "Missed entry")]);
+    }
+    await until(() => client.screen().includes("Queued revision"), "the next revision");
+    expect(client.screen()).toMatch(
+      /Known history[\s\S]*Missed entry[\s\S]*Reconnect window[\s\S]*Queued revision/,
+    );
+    const [request] = fixture.requestsTo("GET", "/api/conversations/1/entries");
+    expect(Object.fromEntries(new URLSearchParams(request.search))).toEqual({
+      limit: "50",
+      minEntryId: "11",
+      maxEntryId: "14",
+      order: "ascending",
+    });
+
+    await press(client.terminal, "\x0c");
+    await until(() => second.aborted, "view-switch watch cancellation");
+    expect(client.screen()).toContain("conversation 1");
+  });
+
+  test("leaving a transcript aborts its watch and pending history request", async () => {
+    const [stream] = connections;
+    const page = Promise.withResolvers<readonly WireEntry[]>();
+    let pageSignal: AbortSignal | undefined;
+    fixture.page = (signal) => {
+      pageSignal = signal;
+      return page.promise;
+    };
+    const frame = fixture.snapshot();
+    frame.view.before = 10;
+    frame.view.entries = [userEntry(11, "Newest page")];
+    try {
+      await send(stream, "snapshot", frame);
+      await until(() => pageSignal !== undefined, "the pending earlier page");
+      await press(client.terminal, "\x0c");
+      await until(() => stream.aborted, "watch cancellation");
+      await until(() => pageSignal?.aborted === true, "page cancellation");
+      expect(client.screen()).toContain("conversation 1");
+      expect(client.screen()).not.toContain("Newest page");
+    } finally {
+      page.resolve([]);
+    }
+  });
+
+  test("a failed batch shows its error without publishing its successful prefix or later events", async () => {
+    const [stream] = connections;
+    await send(stream, "snapshot", fixture.snapshot());
+    await until(() => client.screen().includes("empty transcript"), "the baseline");
+    const failed = [
+      { op: "replace", path: "/view/docs/pi.agent/model/modelId", value: "partial-model" },
+      { op: "remove", path: "/view/absent" },
+    ];
+    const later = [{ op: "replace", path: "/contextTokens", value: 1280 }];
+    await stream.write(
+      `event: patch\ndata: ${JSON.stringify(failed)}\n\nevent: patch\ndata: ${JSON.stringify(later)}\n\n`,
+    );
+    await until(() => client.screen().includes("transcript patch failed"), "the patch failure");
+    await until(() => stream.aborted, "the failed watch closing");
+    expect(client.screen()).not.toContain("partial-model");
+    expect(client.screen()).toContain("0.0%/128k");
+    expect(modelShown(client.screen(), "flash")).toBe(true);
+  });
+
+  test("a patch before the reconnect's snapshot is a stream failure", async () => {
+    const [first] = connections;
+    await send(first, "snapshot", fixture.snapshot());
+    await until(() => client.screen().includes("empty transcript"), "the baseline");
+    await first.close();
+    await until(() => connections.length === 2, "the reconnect");
+
+    const [, second] = connections;
+    await send(second, "patch", [{ op: "replace", path: "/contextTokens", value: 1280 }]);
+    await until(
+      () => client.screen().includes("received before a snapshot"),
+      "the missing baseline error",
+    );
+    expect(client.screen()).toContain("0.0%/128k");
+    await until(() => second.aborted, "the failed watch closing");
+  });
+
+  test("an old host's unnamed stream is unsupported", async () => {
+    const [stream] = connections;
+    await send(stream, undefined, fixture.snapshot());
+    await until(
+      () => client.screen().includes("unsupported transcript stream"),
+      "the upgrade notice",
+    );
+    expect(client.screen()).toContain("update the host");
+    expect(client.screen()).not.toContain("empty transcript");
+    await until(() => stream.aborted, "the unsupported watch closing");
   });
 });
 
