@@ -33,7 +33,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
-import { ModelScopeDoc, ROLES, RoleModelsDoc } from "../src/models.ts";
+import { ROLES, RoleModelsDoc } from "../src/models.ts";
 import { keySystem } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
@@ -140,8 +140,10 @@ export async function openHost(
   });
   await host.open();
   if (options.defaults ?? true) {
-    for (const role of ROLES)
-      await host.setRoleModels(role, { scope: [{ ...flash }], default: { ...flash } });
+    for (const role of ROLES) {
+      await host.setRoleDefault(role, flash);
+      await host.setRoleScope(role, [flash]);
+    }
   }
   return host;
 }
@@ -156,9 +158,6 @@ export async function run(
     {
       ownership: { kind: "ownerless" },
       agent: { model: MODEL, cwd: REPO },
-      init: async (tx, id) => {
-        (await tx.doc(ModelScopeDoc, id)).scope = [{ ...MODEL }];
-      },
     },
     context,
   );

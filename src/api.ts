@@ -25,14 +25,13 @@ const Prompt = str({ pattern: "\\S" });
 
 const ModelRefInput = obj({ provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) });
 
-const ModelScopeInput = arr(ModelRefInput, { minItems: 1, uniqueItems: true });
+const ModelScopeInput = arr(ModelRefInput, { uniqueItems: true });
 
 const RunInput = compile(
   obj({
     prompt: Prompt,
     cwd: str({ minLength: 1 }),
     model: opt(ModelRefInput),
-    scope: opt(ModelScopeInput),
   }),
 );
 
@@ -48,9 +47,7 @@ const DefaultTarget = oneOf(TARGETS);
 
 const RoleInput = oneOf(ROLES);
 
-const RoleModelsInput = compile(
-  obj({ role: RoleInput, scope: ModelScopeInput, default: ModelRefInput }),
-);
+const RoleScopeInput = compile(obj({ role: RoleInput, scope: ModelScopeInput }));
 
 const RoleDefaultInput = compile(
   obj({ role: RoleInput, provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) }),
@@ -60,13 +57,10 @@ const ConversationModelInput = compile(
   obj({
     provider: str({ minLength: 1 }),
     modelId: str({ minLength: 1 }),
-    saveDefault: opt(bool()),
   }),
 );
 
 const CycleInput = compile(obj({ direction: oneOf(["forward", "backward"]) }));
-
-const ScopeInput = compile(obj({ scope: ModelScopeInput }));
 
 const ThinkingInput = compile(obj({ target: DefaultTarget, level: oneOf(THINKING_LEVELS) }));
 
@@ -92,19 +86,18 @@ const index = `key host
   GET  /api/conversations              transcripts, then changes (SSE)
   GET  /api/conversations/:id          one transcript window, then changes (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
-  POST /api/run                        {prompt, cwd, model?, scope?} → {conversation}: start a conversation
+  POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
   POST /api/cwd                        {path, cwd?} → {cwd}: resolve a real directory on the host
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: message a conversation
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
   GET  /api/models                     the available catalog and each role's stored models
-  POST /api/models/roles               {role, scope, default}: replace one role's models
+  POST /api/models/roles/scope         {role, scope}: replace one role's shortlist
   POST /api/models/roles/default       {role, provider, modelId}: point one role's default
-  GET  /api/conversations/:id/models   a conversation's role, model, and scope
-  POST /api/conversations/:id/model    {provider, modelId, saveDefault?}: switch its model
-  POST /api/conversations/:id/model/cycle {direction}: step through its scope
-  POST /api/conversations/:id/scope    {scope}: replace its model scope
+  GET  /api/conversations/:id/models   a conversation's role and model
+  POST /api/conversations/:id/model    {provider, modelId}: switch its model
+  POST /api/conversations/:id/model/cycle {direction}: step through its role's shortlist
   GET  /api/thinking                   the levels conversations and children run at
   POST /api/thinking                   {target, level}: set one
   GET  /api/providers                  providers and their auth methods
@@ -208,8 +201,8 @@ export function api(host: Host) {
         "/api/run",
         validator("json", (body) => accept(RunInput.validate(body))),
         async (c) => {
-          const { prompt, cwd, model, scope } = c.req.valid("json");
-          const conversation = await host.run(cwd, prompt, { model, scope });
+          const { prompt, cwd, model } = c.req.valid("json");
+          const conversation = await host.run(cwd, prompt, { model });
           return c.json({ conversation }, 202);
         },
       )
@@ -228,13 +221,9 @@ export function api(host: Host) {
         "/api/conversations/:id/model",
         validator("json", (body) => accept(ConversationModelInput.validate(body))),
         async (c) => {
-          const { provider, modelId, saveDefault } = c.req.valid("json");
+          const { provider, modelId } = c.req.valid("json");
           return c.json(
-            await host.setConversationModel(
-              Number(c.req.param("id")),
-              { provider, modelId },
-              { saveDefault: saveDefault ?? false },
-            ),
+            await host.setConversationModel(Number(c.req.param("id")), { provider, modelId }),
           );
         },
       )
@@ -246,23 +235,13 @@ export function api(host: Host) {
           return c.json(await host.cycleConversationModel(Number(c.req.param("id")), direction));
         },
       )
-      .post(
-        "/api/conversations/:id/scope",
-        validator("json", (body) => accept(ScopeInput.validate(body))),
-        async (c) => {
-          const { scope } = c.req.valid("json");
-          return c.json({
-            scope: await host.setConversationScope(Number(c.req.param("id")), scope),
-          });
-        },
-      )
       .get("/api/models", async (c) => c.json(await host.modelSettings()))
       .post(
-        "/api/models/roles",
-        validator("json", (body) => accept(RoleModelsInput.validate(body))),
+        "/api/models/roles/scope",
+        validator("json", (body) => accept(RoleScopeInput.validate(body))),
         async (c) => {
-          const { role, scope, default: ref } = c.req.valid("json");
-          await host.setRoleModels(role, { scope, default: ref });
+          const { role, scope } = c.req.valid("json");
+          await host.setRoleScope(role, scope);
           return c.body(null, 202);
         },
       )

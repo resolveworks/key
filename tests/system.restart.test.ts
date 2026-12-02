@@ -5,7 +5,7 @@ import type { AssistantMessage, FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { AgentDoc, type ConversationRecord, type Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ModelScopeDoc, RoleModelsDoc } from "../src/models.ts";
+import { RoleModelsDoc } from "../src/models.ts";
 import { FakeEnv } from "./git.ts";
 import {
   entries,
@@ -62,7 +62,7 @@ function delegate(name: string, prompt: string, callId: string): AssistantMessag
 }
 
 describe("restart", () => {
-  it("keeps the model and scope an existing child was created with", async () => {
+  it("keeps an existing child's model when role settings change across restart", async () => {
     const setup = keySetup(
       fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2", reasoning: true }] }),
     );
@@ -88,7 +88,7 @@ describe("restart", () => {
 
     const second = await restart(storage, first, setup, env);
     opened.push(second);
-    // The role moves on after the child was created; the child keeps its creation snapshot.
+    // Changing startup preferences must not reselect the resumed child's model.
     await second.commit(async (tx) => {
       (await tx.doc(RoleModelsDoc)).worker = { scope: [alternate], default: alternate };
     }, context);
@@ -110,7 +110,6 @@ describe("restart", () => {
       default: alternate,
     });
     expect((await second.snapshot(AgentDoc, childId, context))?.model).toEqual(MODEL);
-    expect(await second.snapshot(ModelScopeDoc, childId, context)).toEqual({ scope: [MODEL] });
     const childTranscript = await entries(second, childId);
     expect(JSON.stringify(childTranscript)).toContain("child done");
     expect(JSON.stringify(await entries(second, parentId))).toContain("integrated after restart");

@@ -67,6 +67,14 @@ export class FilterList<T> extends Container implements Focusable {
     this.#selectedKey = key;
   }
 
+  /** The item at the selection, or nothing while the filtered list is empty. */
+  get selected(): T | undefined {
+    const key = this.#selectedKey;
+    return key === undefined
+      ? undefined
+      : this.#filtered.find((item) => this.#options.keyOf(item) === key);
+  }
+
   rebuild(items: readonly T[]): void {
     this.#items = items;
     this.#refresh();

@@ -1,16 +1,16 @@
-// The pickers as behaviour: the model picker's scoped choice and role default, the thinking
+// The pickers as behaviour: the whole-catalog current choice, the role-default tabs, the thinking
 // picker's target tabs, and escape leaving either.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { Target } from "../src/defaults.ts";
-import { ModelPicker } from "../src/model-picker.ts";
-import type { ModelInfo, Role } from "../src/models.ts";
+import { DefaultPicker, ModelPicker } from "../src/model-picker.ts";
+import type { ModelInfo, RoleModels } from "../src/models.ts";
 import { THINKING_LEVELS, type ThinkingDefaults } from "../src/thinking.ts";
 import { ThinkingPicker } from "../src/thinking-picker.ts";
 
-/** All either picker asks of the TUI: render requests that go nowhere. */
+/** All the pickers ask of the TUI: render requests that go nowhere. */
 const tui = { requestRender: () => undefined } as unknown as TUI;
 
 const TAB = "\t";
@@ -30,38 +30,27 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   contextWindow: 4096,
 });
 
-/** One scope in the caller's order: the picker keeps it. */
+/** One catalog in the caller's order: the pickers keep it. */
 const models = [
   model("deepseek", "flash"),
   model("anthropic", "sonnet"),
   model("deepseek", "pro", "Pro"),
 ];
 
-const pro = { provider: "deepseek", modelId: "pro" };
 const sonnet = { provider: "anthropic", modelId: "sonnet" };
+const pro = { provider: "deepseek", modelId: "pro" };
 
 describe("ModelPicker", () => {
   const open = ({
-    current = pro,
-    role = "root",
-    default: saved,
+    current,
     list = models,
   }: {
     readonly current?: ModelRef;
-    readonly role?: Role;
-    readonly default?: ModelRef;
     readonly list?: readonly ModelInfo[];
   } = {}) => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
-    const picker = new ModelPicker(tui, {
-      models: list,
-      current,
-      role,
-      default: saved,
-      onSelect,
-      onCancel,
-    });
+    const picker = new ModelPicker(tui, { models: list, current, onSelect, onCancel });
     return { picker, onSelect, onCancel };
   };
 
@@ -71,59 +60,57 @@ describe("ModelPicker", () => {
       .map((line) => stripTerminalSequences(line).trimStart())
       .filter((line) => /^(→ )?(deepseek|anthropic)\//.test(line));
 
-  test("the rows keep the caller's scope order, current selected", () => {
-    expect(rows(open().picker)).toEqual([
+  test("the rows are the whole catalog in order, current selected", () => {
+    expect(rows(open({ current: pro }).picker)).toEqual([
       "deepseek/flash",
       "anthropic/sonnet",
       "→ deepseek/pro (Pro)",
     ]);
   });
 
-  test("the header names the role, current model, and saved role default, with key hints", () => {
-    const screen = drawn(open({ default: sonnet }).picker);
-    expect(screen).toContain("role main");
+  test("the header names the current model, or says there is none", () => {
+    const screen = drawn(open({ current: pro }).picker);
     expect(screen).toContain("current deepseek/pro");
-    expect(screen).toContain("default anthropic/sonnet");
-    expect(screen).toContain("enter switches");
-    expect(screen).toContain("ctrl+s switches and saves default");
+    expect(screen).toContain("enter chooses");
     expect(screen).toContain("esc closes");
-    expect(drawn(open().picker)).toContain("default (unset)");
+    expect(screen).not.toContain("ctrl+s");
+    expect(drawn(open().picker)).toContain("current (unset)");
   });
 
-  test("enter chooses the highlighted model without saving a default", () => {
-    const { picker, onSelect } = open();
+  test("enter chooses the highlighted model; no key saves a default", () => {
+    const { picker, onSelect } = open({ current: pro });
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "pro" }), false);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "pro" }));
+    picker.handleInput(CTRL_S);
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  test("ctrl+s chooses the highlighted model and asks to save the role default", () => {
-    const { picker, onSelect } = open();
-    picker.handleInput(DOWN); // the row after the current one wraps to the scope's head
-    picker.handleInput(CTRL_S);
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "flash" }), true);
-    expect(onSelect).toHaveBeenCalledTimes(1);
+  test("a current model outside the catalog opens on the first row without failing", () => {
+    const { picker, onSelect } = open({ current: sonnet, list: [models[0], models[2]] });
+    expect(drawn(picker)).toContain("current anthropic/sonnet");
+    picker.handleInput(ENTER);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "flash" }));
   });
 
   test("escape cancels without choosing", () => {
-    const { picker, onSelect, onCancel } = open();
+    const { picker, onSelect, onCancel } = open({ current: pro });
     picker.handleInput(ESCAPE);
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();
   });
 
   test("typing narrows the list, and enter takes the highlighted match", () => {
-    const { picker, onSelect } = open();
+    const { picker, onSelect } = open({ current: pro });
     for (const letter of "son") picker.handleInput(letter);
     const screen = drawn(picker);
     expect(screen).toContain("sonnet");
     expect(screen).not.toContain("flash");
     picker.handleInput(ENTER);
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "sonnet" }), false);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "sonnet" }));
   });
 
   test("a query nothing matches says so", () => {
-    const { picker, onSelect } = open();
+    const { picker, onSelect } = open({ current: pro });
     for (const letter of "zz") picker.handleInput(letter);
     const screen = drawn(picker);
     expect(screen).toContain("no matching models");
@@ -131,11 +118,69 @@ describe("ModelPicker", () => {
     picker.handleInput(ENTER);
     expect(onSelect).not.toHaveBeenCalled();
   });
+});
 
-  test("a current model absent from the supplied scope is invalid", () => {
-    const message = "current model deepseek/pro is not in the main model scope";
-    expect(() => open({ list: [] })).toThrow(message);
-    expect(() => open({ list: models.slice(0, 2) })).toThrow(message);
+describe("DefaultPicker", () => {
+  const open = (roles: RoleModels = {}) => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    const picker = new DefaultPicker(tui, {
+      models,
+      roles,
+      onSave,
+      onCancel,
+    });
+    return { picker, onSave, onCancel };
+  };
+
+  test("the tabs are all three roles, with the active role's default and no staged shortcut", () => {
+    const screen = drawn(open().picker);
+    expect(screen).toContain("[main]");
+    expect(screen).toContain("worker");
+    expect(screen).toContain("researcher");
+    expect(screen).toContain("default (unset)");
+    expect(screen).toContain("enter saves default");
+    expect(screen).not.toContain("ctrl+d");
+    expect(screen).not.toContain("ctrl+s");
+  });
+
+  test("enter saves just the highlighted model for the active role", () => {
+    const { picker, onSave } = open();
+    picker.handleInput(DOWN);
+    picker.handleInput(ENTER);
+    expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "sonnet" }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  test("tab walks every role and keeps each role's saved default in view", () => {
+    const { picker, onSave } = open({ root: { scope: [], default: sonnet } });
+    expect(drawn(picker)).toContain("(default)");
+    picker.handleInput(TAB);
+    expect(drawn(picker)).toContain("[worker]");
+    expect(drawn(picker)).toContain("default (unset)");
+    picker.handleInput(ENTER);
+    expect(onSave).toHaveBeenLastCalledWith("worker", expect.objectContaining({ id: "flash" }));
+    picker.handleInput(TAB);
+    expect(drawn(picker)).toContain("[researcher]");
+    picker.handleInput(ENTER);
+    expect(onSave).toHaveBeenLastCalledWith("researcher", expect.objectContaining({ id: "flash" }));
+  });
+
+  test("an accepted default lands in the header and stays the selection", () => {
+    const { picker, onSave } = open();
+    picker.setDefault("root", pro);
+    const screen = drawn(picker);
+    expect(screen).toContain("default deepseek/pro");
+    expect(screen).toContain("→ deepseek/pro (Pro) (default)");
+    picker.handleInput(ENTER);
+    expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "pro" }));
+  });
+
+  test("escape cancels without saving", () => {
+    const { picker, onSave, onCancel } = open();
+    picker.handleInput(ESCAPE);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
   });
 });
 

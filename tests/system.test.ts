@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Git } from "../src/git.ts";
-import { ModelScopeDoc, type Role, type RoleModel, RoleModelsDoc } from "../src/models.ts";
+import { type Role, type RoleModel, RoleModelsDoc } from "../src/models.ts";
 import { keySystem, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { fakeGit, gitCalls, resetGit } from "./git.ts";
 import {
@@ -101,11 +101,7 @@ async function childFor(harness: Harness, instructions: string) {
   for (const child of await childConversations(harness)) {
     const agent = await harness.snapshot(AgentDoc, child.id, context);
     if (agent?.instructions !== instructions) continue;
-    return {
-      child,
-      agent,
-      scope: await harness.snapshot(ModelScopeDoc, child.id, context),
-    };
+    return { child, agent };
   }
   throw new Error(`no child with instructions: ${instructions}`);
 }
@@ -294,10 +290,10 @@ describe("foreground children", () => {
 });
 
 describe("delegation models", () => {
-  it("runs each role on its configured default", async () => {
+  it("uses each role's default independently of its shortlist", async () => {
     const { faux, harness } = await fresh(roleSetup());
-    await setRole(harness, "worker", { scope: [MODEL, alternate], default: alternate });
-    await setRole(harness, "researcher", { scope: [tertiary], default: tertiary });
+    await setRole(harness, "worker", { scope: [], default: alternate });
+    await setRole(harness, "researcher", { scope: [MODEL], default: tertiary });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
@@ -320,17 +316,15 @@ describe("delegation models", () => {
     const researcher = await childFor(harness, RESEARCHER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(alternate);
-    expect(worker.scope).toEqual({ scope: [MODEL, alternate] });
     expect(researcher.agent?.model).toEqual(tertiary);
-    expect(researcher.scope).toEqual({ scope: [tertiary] });
     expect(JSON.stringify(await entries(harness, conversation))).toContain("worker report");
     expect(JSON.stringify(await entries(harness, conversation))).toContain("research findings");
   });
 
-  it("runs a call on an explicitly selected scope member", async () => {
+  it("uses an explicit scoped model without requiring a default", async () => {
     const { faux, harness } = await fresh(roleSetup());
-    await setRole(harness, "worker", { scope: [MODEL, alternate], default: MODEL });
-    await setRole(harness, "researcher", { scope: [alternate, tertiary], default: alternate });
+    await setRole(harness, "worker", { scope: [MODEL, alternate] });
+    await setRole(harness, "researcher", { scope: [alternate, tertiary] });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
@@ -360,9 +354,7 @@ describe("delegation models", () => {
     const researcher = await childFor(harness, RESEARCHER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(alternate);
-    expect(worker.scope).toEqual({ scope: [MODEL, alternate] });
     expect(researcher.agent?.model).toEqual(tertiary);
-    expect(researcher.scope).toEqual({ scope: [alternate, tertiary] });
   });
 
   it("refuses registered but unauthenticated role defaults before creating a child", async () => {
@@ -459,7 +451,6 @@ describe("delegation models", () => {
     const worker = await childFor(harness, WORKER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(MODEL);
-    expect(worker.scope).toEqual({ scope: [MODEL, alternate] });
     expect(await harness.snapshot(RoleModelsDoc, context)).toMatchObject({
       worker: { scope: [tertiary], default: tertiary },
     });
@@ -494,11 +485,9 @@ describe("delegation models", () => {
     );
   });
 
-  it("a missing role fails only its delegation, leaving the root running", async () => {
+  it("a missing default fails only its delegation, leaving the root running", async () => {
     const { faux, harness } = await fresh();
-    await harness.commit(async (tx) => {
-      delete (await tx.doc(RoleModelsDoc)).worker;
-    }, context);
+    await setRole(harness, "worker", { scope: [MODEL] });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
@@ -548,7 +537,7 @@ describe("delegation models", () => {
 
     await setRole(harness, "worker", { scope: [MODEL, alternate], default: alternate });
     await harness.commit(async (tx) => {
-      delete (await tx.doc(RoleModelsDoc)).researcher;
+      (await tx.doc(RoleModelsDoc)).researcher = { scope: [] };
     }, context);
 
     const handle = await harness.conversation(conversation, context);
@@ -559,7 +548,7 @@ describe("delegation models", () => {
 
     shown = shownSections(await entries(harness, conversation)).delegation_models ?? "";
     expect(shown).toContain("worker: faux/faux-1, faux/faux-2 (default faux/faux-2)");
-    expect(shown).toContain("researcher: not configured");
+    expect(shown).toContain("researcher: (none) (default (unset))");
     expect(shown).not.toContain("researcher: faux/faux-1");
   });
 });

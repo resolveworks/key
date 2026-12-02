@@ -52,18 +52,15 @@ import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
 import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
 import {
-  assertInScope,
-  assertRoleModel,
   assertScope,
   type ModelInfo,
-  ModelScopeDoc,
   modelKey,
   modelName,
   nextInScope,
   type Role,
-  type RoleModel,
   type RoleModels,
   RoleModelsDoc,
+  roleDefault,
 } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
 import { AGENT_INSTRUCTIONS, delegationOf, keySystem, RESEARCHER_INSTRUCTIONS } from "./system.ts";
@@ -226,30 +223,25 @@ export class Host {
     }, context);
   }
 
-  /** Replace one role's models; every ref is catalog-known and the default is in its scope. */
-  async setRoleModels(role: Role, selection: RoleModel): Promise<void> {
-    assertScope(selection.scope);
-    assertInScope(selection.scope, selection.default);
-    for (const ref of selection.scope) this.#model(ref);
+  /** Replace one role's shortlist; every ref is catalog-known, and an empty shortlist is valid. */
+  async setRoleScope(role: Role, scope: readonly ModelRef[]): Promise<void> {
+    assertScope(scope);
+    for (const ref of scope) this.#model(ref);
     await this.#harness.commit(async (tx) => {
-      (await tx.doc(RoleModelsDoc))[role] = {
-        scope: selection.scope.map((ref) => ({ ...ref })),
-        default: { ...selection.default },
-      };
+      const roles = await tx.doc(RoleModelsDoc);
+      const current = roles[role] ?? { scope: [] };
+      roles[role] = { ...current, scope: scope.map((ref) => ({ ...ref })) };
     }, context);
   }
 
-  /** Point one role's default at a model its saved scope offers; both change in one commit. */
+  /** Point one role's default at an available model; its shortlist is left alone. */
   async setRoleDefault(role: Role, ref: ModelRef): Promise<void> {
-    this.#model(ref);
+    const catalog = await this.#catalog();
+    this.#requireAvailable(catalog, ref);
     await this.#harness.commit(async (tx) => {
       const roles = await tx.doc(RoleModelsDoc);
-      const saved = assertRoleModel(role, roles);
-      assertInScope(saved.scope, ref);
-      roles[role] = {
-        scope: saved.scope.map((member) => ({ ...member })),
-        default: { ...ref },
-      };
+      const current = roles[role] ?? { scope: [] };
+      roles[role] = { ...current, default: { ...ref } };
     }, context);
   }
 
@@ -301,47 +293,34 @@ export class Host {
     return this.#login;
   }
 
-  /** A conversation's role, current model, and scope, from its ownership and stored documents. */
-  async conversationModels(
-    id: number,
-  ): Promise<{ role: Role; model: ModelRef; scope: readonly ModelRef[] }> {
+  /** A conversation's role and current model, from its ownership and the agent document. */
+  async conversationModels(id: number): Promise<{ role: Role; model: ModelRef }> {
     return this.#harness.commit(
       (tx) => this.#conversationModels(tx, id as ConversationId),
       context,
     );
   }
 
-  /** Switch a conversation's model, restoring its role's thinking target for the chosen model. */
+  /** Switch a conversation's model to any available one, restoring its role's thinking target. */
   async setConversationModel(
     id: number,
     ref: ModelRef,
-    options: { readonly saveDefault?: boolean } = {},
   ): Promise<{ model: ModelRef; thinkingLevel: ModelThinkingLevel }> {
     const catalog = await this.#catalog();
     this.#requireAvailable(catalog, ref);
     return this.#harness.commit(async (tx) => {
       const conversationId = id as ConversationId;
       const current = await this.#conversationModels(tx, conversationId);
-      assertInScope(current.scope, ref);
       const thinkingLevel = clampThinkingLevel(
         this.#model(ref),
         await this.#thinkingFor(tx, current.role),
       );
       await configure(tx, conversationId, { model: { ...ref }, thinkingLevel });
-      if (options.saveDefault === true) {
-        const roles = await tx.doc(RoleModelsDoc);
-        const saved = assertRoleModel(current.role, roles);
-        assertInScope(saved.scope, ref);
-        roles[current.role] = {
-          scope: saved.scope.map((member) => ({ ...member })),
-          default: { ...ref },
-        };
-      }
       return { model: { ...ref }, thinkingLevel };
     }, context);
   }
 
-  /** Step a conversation to the next or previous model in its stored scope. */
+  /** Step a conversation to the next or previous model in its role's live shortlist. */
   async cycleConversationModel(
     id: number,
     direction: "forward" | "backward",
@@ -350,7 +329,8 @@ export class Host {
     return this.#harness.commit(async (tx) => {
       const conversationId = id as ConversationId;
       const current = await this.#conversationModels(tx, conversationId);
-      const next = nextInScope(current.scope, current.model, direction);
+      const { scope } = (await tx.doc(RoleModelsDoc))[current.role] ?? { scope: [] };
+      const next = nextInScope(scope, current.model, direction);
       this.#requireAvailable(catalog, next);
       const thinkingLevel = clampThinkingLevel(
         this.#model(next),
@@ -358,23 +338,6 @@ export class Host {
       );
       await configure(tx, conversationId, { model: { ...next }, thinkingLevel });
       return { model: { ...next }, thinkingLevel };
-    }, context);
-  }
-
-  /** Replace a conversation's scope; every ref is catalog-known and its current model stays in it. */
-  async setConversationScope(id: number, scope: readonly ModelRef[]): Promise<readonly ModelRef[]> {
-    assertScope(scope);
-    for (const ref of scope) this.#model(ref);
-    return this.#harness.commit(async (tx) => {
-      const conversationId = id as ConversationId;
-      const conversation = await tx.conversation(conversationId);
-      if (conversation === undefined) throw new Error(`no conversation #${id}`);
-      const agent = await tx.doc(AgentDoc, conversationId);
-      if (agent.model === undefined) throw new Error(`conversation #${id} has no model`);
-      assertInScope(scope, agent.model);
-      const stored = scope.map((ref) => ({ ...ref }));
-      (await tx.doc(ModelScopeDoc, conversationId)).scope = stored;
-      return stored;
     }, context);
   }
 
@@ -481,22 +444,12 @@ export class Host {
     return defaults[role === "root" ? "conversation" : "child"] ?? DEFAULT_THINKING_LEVEL;
   }
 
-  /** A conversation's stored role, current model, and scope, with its invariants checked. */
-  async #conversationModels(
-    tx: Tx,
-    id: ConversationId,
-  ): Promise<{ role: Role; model: ModelRef; scope: readonly ModelRef[] }> {
+  /** A conversation's stored role and current model, with its model present. */
+  async #conversationModels(tx: Tx, id: ConversationId): Promise<{ role: Role; model: ModelRef }> {
     const role = await this.#roleOf(tx, id);
     const agent = await tx.doc(AgentDoc, id);
     if (agent.model === undefined) throw new Error(`conversation #${id} has no model`);
-    const scope = (await tx.doc(ModelScopeDoc, id)).scope;
-    assertScope(scope);
-    assertInScope(scope, agent.model);
-    return {
-      role,
-      model: { ...agent.model },
-      scope: scope.map((ref) => ({ ...ref })),
-    };
+    return { role, model: { ...agent.model } };
   }
 
   /** A conversation's role from its owner: the root is ownerless, children their delegation. */
@@ -533,22 +486,13 @@ export class Host {
     return targetCwd(path, cwd);
   }
 
-  /** Start a root conversation in a directory the client has already resolved. */
-  async run(
-    cwd: string,
-    prompt: string,
-    choice?: { readonly model?: ModelRef; readonly scope?: readonly ModelRef[] },
-  ): Promise<number> {
+  /** Start a root conversation in a directory the client has already resolved. An explicit model
+   * is used as-is; otherwise the root role's default applies. */
+  async run(cwd: string, prompt: string, choice?: { readonly model?: ModelRef }): Promise<number> {
     cwd = targetCwd(cwd, undefined);
     const catalog = await this.#catalog();
     const id = await this.#harness.commit(async (tx) => {
-      const roles = await tx.doc(RoleModelsDoc);
-      const configured = assertRoleModel("root", roles);
-      const scope = choice?.scope ?? configured.scope;
-      assertScope(scope);
-      if (choice?.scope !== undefined) for (const ref of scope) this.#model(ref);
-      const model = choice?.model ?? configured.default;
-      assertInScope(scope, model);
+      const model = choice?.model ?? roleDefault("root", await tx.doc(RoleModelsDoc));
       this.#requireAvailable(catalog, model);
       const thinkingLevel = clampThinkingLevel(
         this.#model(model),
@@ -561,7 +505,6 @@ export class Host {
         thinkingLevel,
         instructions: AGENT_INSTRUCTIONS,
       });
-      (await tx.doc(ModelScopeDoc, created.id)).scope = scope.map((ref) => ({ ...ref }));
       return created.id;
     }, context);
     const conversation = await this.#conversation(id);
@@ -583,8 +526,6 @@ export class Host {
               ownership,
               init: async (tx, created) => {
                 await configure(tx, created, await this.#agentOf(tx, id));
-                const scope = (await tx.doc(ModelScopeDoc, id)).scope;
-                (await tx.doc(ModelScopeDoc, created)).scope = scope.map((ref) => ({ ...ref }));
               },
             },
             context,

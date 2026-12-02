@@ -119,7 +119,7 @@ describe("model scope commands", () => {
       {
         value: "scoped-models",
         label: "scoped-models",
-        description: "edit conversation and role scopes",
+        description: "edit role shortlists",
       },
     ]);
 
@@ -128,7 +128,7 @@ describe("model scope commands", () => {
       {
         value: "model-defaults",
         label: "model-defaults",
-        description: "edit role scopes and defaults",
+        description: "choose role defaults",
       },
     ]);
   });

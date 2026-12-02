@@ -20,13 +20,12 @@ import {
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { answer, type Git } from "./git.ts";
 import {
-  assertRoleModel,
-  ModelScopeDoc,
   modelKey,
   modelName,
   type Role,
   type RoleModels,
   RoleModelsDoc,
+  roleDefault,
 } from "./models.ts";
 import { RECALL } from "./recall.ts";
 import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
@@ -153,12 +152,6 @@ async function answerOfRun(
   return contentText(message.content, "");
 }
 
-/** One delegation's validated model: the model it runs and the scope it picks from. */
-type DelegationModel = {
-  readonly ref: ModelRef;
-  readonly scope: readonly ModelRef[];
-};
-
 /** The model a delegation runs: the role's configured default, or a requested member of its scope. */
 function delegationModel(
   role: Role,
@@ -166,12 +159,11 @@ function delegationModel(
   requested: string | undefined,
   available: ReadonlySet<string>,
   catalog: Models,
-): DelegationModel {
-  const configured = assertRoleModel(role, models);
+): ModelRef {
   const ref =
     requested === undefined
-      ? configured.default
-      : configured.scope.find((member) => modelName(member) === requested);
+      ? roleDefault(role, models)
+      : models[role]?.scope.find((member) => modelName(member) === requested);
   if (ref === undefined) throw new Error(`${role}: ${requested} is not in the model scope`);
   if (!available.has(modelKey(ref))) {
     if (catalog.getModel(ref.provider, ref.modelId) === undefined)
@@ -179,10 +171,7 @@ function delegationModel(
     throw new Error(`${role}: model ${modelName(ref)} is not available`);
   }
   // Detach the selection from this transaction's overlay so a later commit can store it.
-  return {
-    ref: { provider: ref.provider, modelId: ref.modelId },
-    scope: configured.scope.map(({ provider, modelId }) => ({ provider, modelId })),
-  };
+  return { provider: ref.provider, modelId: ref.modelId };
 }
 
 /** The refs whose providers are authenticated now: one delegation's availability snapshot. */
@@ -211,13 +200,13 @@ function subagentTools(git: Git) {
     cwd: string | undefined,
     instructions: string,
     role: Role,
-    select: (tx: Tx) => Promise<DelegationModel>,
+    select: (tx: Tx) => Promise<ModelRef>,
   ): Promise<ConversationId> {
     return api.commit(async (tx) => {
-      // A replay's child keeps the model and scope it was created with, before any role is read.
+      // A replay reattaches before reading settings; its child already has a model.
       const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
       if (existing !== undefined) return existing.id;
-      const { ref, scope } = await select(tx);
+      const ref = await select(tx);
       const model = api.models.getModel(ref.provider, ref.modelId);
       if (model === undefined) throw new Error(`${role}: unknown model ${modelName(ref)}`);
       const created = await tx.createConversation({
@@ -231,7 +220,6 @@ function subagentTools(git: Git) {
         instructions,
         tools: { remove: [DelegateImplementation, DelegateResearch] },
       });
-      (await tx.doc(ModelScopeDoc, created.id)).scope = [...scope];
       return created.id;
     }, context);
   }
@@ -371,13 +359,13 @@ function subagentTools(git: Git) {
   return { DelegateImplementation, DelegateResearch };
 }
 
-/** What a request states about delegation models: each role's scope and default, or that it is absent. */
+/** The choices a parent can request, and the default used when it omits a choice. */
 function delegationModels(models: RoleModels): string {
   const line = (role: "worker" | "researcher"): string => {
-    if (models[role] === undefined) return `${role}: not configured`;
-    const configured = assertRoleModel(role, models);
-    const scope = configured.scope.map(modelName).join(", ");
-    return `${role}: ${scope} (default ${modelName(configured.default)})`;
+    const configured = models[role];
+    const scope = configured?.scope.map(modelName).join(", ") || "(none)";
+    const saved = configured?.default === undefined ? "(unset)" : modelName(configured.default);
+    return `${role}: ${scope} (default ${saved})`;
   };
   return [
     "Omit model to use the role default; specify model only when another scoped model better fits the task.",

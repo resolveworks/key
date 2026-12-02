@@ -43,27 +43,17 @@ import { dot, Footer, type Stats } from "./footer.ts";
 import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
-import { ModelPicker } from "./model-picker.ts";
+import { DefaultPicker, ModelPicker } from "./model-picker.ts";
 import {
-  assertInScope,
-  assertRoleModel,
-  assertScope,
   type ModelInfo,
   modelKey,
   modelName,
   nextInScope,
-  ROLES,
   type Role,
   type RoleModels,
-  roleLabel,
 } from "./models.ts";
 import { provider } from "./prompt.ts";
-import {
-  ScopePicker,
-  type ScopeSelection,
-  type ScopeTarget,
-  type ScopeTargetId,
-} from "./scope-picker.ts";
+import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
@@ -82,27 +72,19 @@ export const keybinds: KeybindingsConfig = {
 };
 
 /** A fresh trajectory runs where `/new` named it — by default where the conversation before it ran —
- * with the model and scope its next run may choose, until `/new` resets them. */
+ * with the model its next run may choose, until `/new` resets it. */
 type Fresh = {
   readonly kind: "new";
   readonly cwd?: string;
   readonly model?: ModelRef;
-  readonly scope?: readonly ModelRef[];
 };
 
 type View = Fresh | { readonly kind: "transcript"; readonly id: number };
 
-/** The available catalog and each role's stored models, as `/model` reads them. */
+/** The available catalog and each role's stored models, as the model pickers read them. */
 type ModelSettings = {
   readonly roles: RoleModels;
   readonly models: readonly ModelInfo[];
-};
-
-/** The choice the current view opens on in the scope picker. */
-type CurrentChoice = {
-  readonly label: string;
-  readonly scope: readonly ModelRef[];
-  readonly model: ModelRef;
 };
 
 /** The picker that issued an async choice, so a late answer cannot close or overwrite its successor. */
@@ -117,6 +99,7 @@ type Mode =
 
 type Overlay =
   | ModelPicker
+  | DefaultPicker
   | ScopePicker
   | ThinkingPicker
   | LoginPicker
@@ -364,49 +347,6 @@ export async function open(
     return await response.json();
   };
 
-  /** Resolve the scope's refs to catalog entries in the order it gives them. A ref the available
-   * catalog does not know is a failure, never a row to hide. */
-  const scopedModels = (settings: ModelSettings, scope: readonly ModelRef[]): ModelInfo[] =>
-    scope.map((ref) => {
-      const found = settings.models.find(
-        (model) => modelKey({ provider: model.provider, modelId: model.id }) === modelKey(ref),
-      );
-      if (found === undefined) throw new Error(`model ${modelName(ref)} is not available`);
-      return found;
-    });
-
-  /** A fresh trajectory's next run before resolving its scope against the catalog: its pending
-   * choices, else the root role's seed. */
-  const freshSelection = (
-    view: Fresh,
-    settings: ModelSettings,
-  ): {
-    readonly scope: readonly ModelRef[];
-    readonly model: ModelRef;
-    readonly default: ModelRef;
-  } => {
-    const configured = assertRoleModel("root", settings.roles);
-    return {
-      scope: view.scope ?? configured.scope,
-      model: view.model ?? configured.default,
-      default: configured.default,
-    };
-  };
-
-  /** A fresh trajectory's next run, with its scope resolved to the available catalog. */
-  const freshModels = (
-    view: Fresh,
-    settings: ModelSettings,
-  ): {
-    readonly models: ModelInfo[];
-    readonly scope: readonly ModelRef[];
-    readonly model: ModelRef;
-    readonly default: ModelRef;
-  } => {
-    const selection = freshSelection(view, settings);
-    return { ...selection, models: scopedModels(settings, selection.scope) };
-  };
-
   /** Change the composer without moving the screen: the view that shows it keeps showing it. */
   const updateComposer = (next: Fresh): void => {
     const previous = composer;
@@ -423,13 +363,12 @@ export async function open(
     back: View & { readonly kind: "transcript" },
     ticket: PickerTicket,
     chosen: ModelInfo,
-    saveDefault: boolean,
   ): Promise<void> => {
     try {
       await call(() =>
         client.api.conversations[":id"].model.$post({
           param: { id: String(back.id) },
-          json: { provider: chosen.provider, modelId: chosen.id, saveDefault },
+          json: { provider: chosen.provider, modelId: chosen.id },
         }),
       );
       if (!ticket.current) return;
@@ -440,40 +379,28 @@ export async function open(
     }
   };
 
-  const chooseFresh = async (
-    ticket: PickerTicket,
-    chosen: ModelInfo,
-    saveDefault: boolean,
-  ): Promise<void> => {
-    const epoch = composerEpoch;
-    const ref = { provider: chosen.provider, modelId: chosen.id };
-    try {
-      if (saveDefault)
-        await call(() => client.api.models.roles.default.$post({ json: { role: "root", ...ref } }));
-      if (!ticket.current || composerEpoch !== epoch) return;
-      const next = { ...composer, model: ref };
-      updateComposer(next);
-      ticket.current = false;
-      swap(next);
-    } catch (error) {
-      if (ticket.current && composerEpoch === epoch) fail(error);
-    }
+  const chooseFresh = (ticket: PickerTicket, chosen: ModelInfo): void => {
+    if (!ticket.current) return;
+    ticket.current = false;
+    const next = {
+      ...composer,
+      model: { provider: chosen.provider, modelId: chosen.id },
+    };
+    updateComposer(next);
+    swap(next);
   };
 
-  /** The scope's available models, current selection, and role default — for the open transcript,
-   * or for the fresh composer's pending choice. Enter switches; Ctrl+S saves the role default too. */
+  /** The whole catalog with the active context's model selected: the open transcript's current
+   * model, or the fresh composer's pending model. Enter changes only that model. */
   const showModels = async (back: View): Promise<void> => {
     const ticket: PickerTicket = { current: true };
     if (back.kind === "new") {
       await overlay(back, async () => {
         const settings = await readSettings();
-        const effective = freshModels(back, settings);
         return new ModelPicker(tui, {
-          models: effective.models,
-          current: effective.model,
-          role: "root",
-          default: effective.default,
-          onSelect: (chosen, saveDefault) => void chooseFresh(ticket, chosen, saveDefault),
+          models: settings.models,
+          current: back.model ?? settings.roles.root?.default,
+          onSelect: (chosen) => chooseFresh(ticket, chosen),
           onCancel: () => {
             ticket.current = false;
             swap(closeTo(back));
@@ -489,12 +416,9 @@ export async function open(
       );
       const current = await response.json();
       return new ModelPicker(tui, {
-        models: scopedModels(settings, current.scope),
+        models: settings.models,
         current: current.model,
-        role: current.role,
-        default: settings.roles[current.role]?.default,
-        onSelect: (chosen, saveDefault) =>
-          void chooseConversation(back, ticket, chosen, saveDefault),
+        onSelect: (chosen) => void chooseConversation(back, ticket, chosen),
         onCancel: () => {
           ticket.current = false;
           swap(back);
@@ -503,127 +427,60 @@ export async function open(
     });
   };
 
-  /** The scope picker's tabs: the view's current choice when it has one, then each role exactly
-   * as stored — an unconfigured role opens as an empty draft. */
-  const scopeTargets = (
-    settings: ModelSettings,
-    current: CurrentChoice | undefined,
-  ): ScopeTarget[] => [
-    ...(current === undefined
-      ? []
-      : [
-          {
-            id: "current" as const,
-            label: current.label,
-            scope: current.scope,
-            current: current.model,
-          },
-        ]),
-    ...ROLES.map((role): ScopeTarget => {
-      const configured = settings.roles[role];
-      return {
-        id: role,
-        label: roleLabel(role),
-        scope: configured?.scope ?? [],
-        ...(configured?.default === undefined ? {} : { default: configured.default }),
-      };
-    }),
-  ];
-
-  /** The four-target editor. Saves stay staged per tab: an accepted save reflects into the draft,
-   * a refused one leaves it editable, and a late answer lands only while its picker is still up. */
-  const scopeEditor = (
-    back: View,
-    settings: ModelSettings,
-    current: CurrentChoice | undefined,
-    initial: ScopeTargetId,
-  ): ScopePicker => {
-    let live = settings;
-    const epoch = composerEpoch;
-    let picker: ScopePicker;
-    const save = async (target: ScopeTargetId, selection: ScopeSelection): Promise<void> => {
-      try {
-        if (target === "current") {
-          if (back.kind === "transcript") {
-            const response = await call(() =>
-              client.api.conversations[":id"].scope.$post({
-                param: { id: String(back.id) },
-                json: { scope: selection.scope.map((ref) => ({ ...ref })) },
-              }),
-            );
-            const { scope } = await response.json();
-            picker.setSaved("current", { scope });
-          } else {
-            if (composerEpoch !== epoch) return;
-            const effective = freshSelection(composer, live);
-            assertScope(selection.scope);
-            assertInScope(selection.scope, effective.model);
-            updateComposer({
-              ...composer,
-              scope: selection.scope.map((ref) => ({ ...ref })),
-            });
-            picker.setSaved("current", { scope: selection.scope });
-          }
-        } else {
-          const role: Role = target;
-          if (selection.default === undefined)
-            throw new Error(`${roleLabel(role)} has no default: choose a default with Ctrl+D`);
-          const chosen = {
-            scope: selection.scope.map((ref) => ({ ...ref })),
-            default: { ...selection.default },
-          };
-          await call(() => client.api.models.roles.$post({ json: { role, ...chosen } }));
-          live = { ...live, roles: { ...live.roles, [role]: chosen } };
-          picker.setSaved(role, chosen);
-        }
-        if (mode.kind === "overlay" && mode.picker === picker) {
-          notice = undefined;
-          render();
-        }
-      } catch (error) {
-        if (mode.kind === "overlay" && mode.picker === picker) fail(error);
-      }
-    };
-    picker = new ScopePicker(tui, live.models, scopeTargets(live, current), initial, save, () =>
-      swap(closeTo(back)),
-    );
-    return picker;
-  };
-
-  /** Both commands open the same editor: `/scoped-models` on the view's current choice,
-   * `/model-defaults` on its role. */
-  const showScopes = async (back: View, initial: "current" | "role"): Promise<void> => {
+  /** The three role tabs, each saving just the chosen default; unconfigured roles open empty. */
+  const showDefaults = async (back: View): Promise<void> => {
     await overlay(back, async () => {
       const settings = await readSettings();
-      const editor = (choice: CurrentChoice | undefined, target: ScopeTargetId): ScopePicker =>
-        scopeEditor(back, settings, choice, target);
-      if (back.kind === "transcript") {
-        const response = await call(() =>
-          client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
-        );
-        const current = await response.json();
-        return editor(
-          { label: "this conversation", scope: current.scope, model: current.model },
-          initial === "current" ? "current" : current.role,
-        );
-      }
-      // A fresh current target needs a configured root; the role editor does not, so it bootstraps
-      // main's empty draft and omits current instead.
-      if (initial === "current") {
-        const effective = freshSelection(back, settings);
-        return editor(
-          { label: "next conversation", scope: effective.scope, model: effective.model },
-          "current",
-        );
-      }
-      const effective =
-        settings.roles.root === undefined ? undefined : freshSelection(back, settings);
-      return editor(
-        effective === undefined
-          ? undefined
-          : { label: "next conversation", scope: effective.scope, model: effective.model },
-        "root",
+      let picker: DefaultPicker;
+      const save = async (role: Role, chosen: ModelInfo): Promise<void> => {
+        try {
+          await call(() =>
+            client.api.models.roles.default.$post({
+              json: { role, provider: chosen.provider, modelId: chosen.id },
+            }),
+          );
+          picker.setDefault(role, { provider: chosen.provider, modelId: chosen.id });
+          if (mode.kind === "overlay" && mode.picker === picker) {
+            notice = undefined;
+            render();
+          }
+        } catch (error) {
+          if (mode.kind === "overlay" && mode.picker === picker) fail(error);
+        }
+      };
+      picker = new DefaultPicker(tui, {
+        models: settings.models,
+        roles: settings.roles,
+        onSave: (role, chosen) => void save(role, chosen),
+        onCancel: () => swap(closeTo(back)),
+      });
+      return picker;
+    });
+  };
+
+  /** The three role shortlists. Saves stay staged per tab: an accepted save reflects into the draft,
+   * a refused one leaves it editable, and a late answer lands only while its picker is still up. */
+  const showScopes = async (back: View): Promise<void> => {
+    await overlay(back, async () => {
+      const settings = await readSettings();
+      let picker: ScopePicker;
+      const save = async (role: Role, scope: readonly ModelRef[]): Promise<void> => {
+        try {
+          const stored = scope.map((ref) => ({ ...ref }));
+          await call(() => client.api.models.roles.scope.$post({ json: { role, scope: stored } }));
+          picker.setSaved(role, stored);
+          if (mode.kind === "overlay" && mode.picker === picker) {
+            notice = undefined;
+            render();
+          }
+        } catch (error) {
+          if (mode.kind === "overlay" && mode.picker === picker) fail(error);
+        }
+      };
+      picker = new ScopePicker(tui, settings.models, settings.roles, save, () =>
+        swap(closeTo(back)),
       );
+      return picker;
     });
   };
 
@@ -788,7 +645,6 @@ export async function open(
               prompt: value,
               cwd,
               ...(from.model === undefined ? {} : { model: from.model }),
-              ...(from.scope === undefined ? {} : { scope: from.scope.map((ref) => ({ ...ref })) }),
             },
           }),
         );
@@ -860,14 +716,15 @@ export async function open(
   const commands = new Map<string, () => void>([
     ["/list", showList],
     ["/model", () => void showModels(place())],
-    ["/scoped-models", () => void showScopes(place(), "current")],
-    ["/model-defaults", () => void showScopes(place(), "role")],
+    ["/scoped-models", () => void showScopes(place())],
+    ["/model-defaults", () => void showDefaults(place())],
     ["/thinking", () => void showThinking("conversation", place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
   ]);
 
-  /** The host steps a transcript's stored scope atomically, so concurrent presses compose. */
+  /** The host steps a transcript through its role's live shortlist atomically, so concurrent
+   * presses compose and scope edits take effect without changing the current model. */
   const cycleConversation = async (
     id: number,
     direction: "forward" | "backward",
@@ -889,8 +746,9 @@ export async function open(
     }
   };
 
-  /** The composer advances its own next-run scope locally, each press reading the model the one
-   * before it left. A press that resolves after the composer was replaced lands nowhere. */
+  /** The composer advances its own next-run model locally through the main role's live shortlist,
+   * each press reading the model the one before it left. A press that resolves after the composer
+   * was replaced lands nowhere. */
   let composerCycle: Promise<void> = Promise.resolve();
   const cycleFresh = (direction: "forward" | "backward"): void => {
     const epoch = composerEpoch;
@@ -899,8 +757,17 @@ export async function open(
       try {
         const settings = await readSettings();
         if (composerEpoch !== epoch) return;
-        const effective = freshModels(composer, settings);
-        const model = nextInScope(effective.scope, effective.model, direction);
+        const configured = settings.roles.root;
+        const model = nextInScope(
+          configured?.scope ?? [],
+          composer.model ?? configured?.default,
+          direction,
+        );
+        const available = settings.models.some(
+          (candidate) =>
+            modelKey({ provider: candidate.provider, modelId: candidate.id }) === modelKey(model),
+        );
+        if (!available) throw new Error(`model ${modelName(model)} is not available`);
         updateComposer({ ...composer, model });
         if (mode.kind !== "view" || mode.view.kind !== "new") return;
         notice = `model ${modelName(model)}`;

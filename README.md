@@ -17,37 +17,31 @@ Stopping the parent also stops its active subagents.
 
 ## Models
 
-Key configures three independent model roles: main (the API root conversation),
-worker, and researcher. Each role has its own ordered, nonempty scope and a
-default that belongs to that scope. Nothing is inherited or chosen
-automatically: a role with no configured model fails when something uses it.
+Main, worker, and researcher each have an independent default model and an
+ordered shortlist of scoped models. Defaults and shortlists are separate:
+configure either first, and a default need not belong to the shortlist.
 
-`/model-defaults` opens the role settings in a combined scope and default
-picker. Tab targets current, main, worker, or researcher; current is omitted
-from a fresh composer that has no model yet. Enter toggles a model in the role’s
-scope, Ctrl+D makes it the role default and adds it to the scope, and Ctrl+S
-validates and saves. Esc closes and discards unsaved changes.
+- `/model-defaults`: Tab between main, worker, and researcher; Enter saves that
+  role’s default without changing any active conversation or shortlist.
+- `/scoped-models`: Tab between the three roles; toggle and reorder shortlist
+  members, then Ctrl+S saves that role’s list. Ctrl+P toggles a provider,
+  Ctrl+A enables all models, and Ctrl+X clears the list. Esc discards unsaved edits.
+- `/model`: choose from all available models. Enter changes only the active
+  context, or selects the model for the fresh composer’s next conversation.
+- Ctrl+P / Ctrl+Shift+P: cycle the active context’s role shortlist. From a model
+  outside the list, cycling enters at the first or last member. An empty list
+  cannot be cycled; it does not mean all models.
 
-`/scoped-models` opens the same picker on the current conversation’s scope, or
-on the scope a fresh composer will start with. Tab can instead target a role and
-edit its saved settings. Scope edits are staged; saving rejects a scope that
-removes the current model, so switch first and then remove it.
+Shortlist edits apply to cycling immediately, including existing conversations,
+without changing their selected model. A conversation’s model survives host
+restarts and forks. Defaults only apply when starting without an explicit model;
+missing defaults and unavailable choices fail rather than choosing an alternative.
 
-`/model` lists the current scope in order. Enter changes only this
-conversation’s model. Ctrl+S changes the conversation and saves the current
-role’s default atomically, refusing a model outside the saved role scope.
-Ctrl+P and Ctrl+Shift+P cycle the current scope without changing defaults; in
-the scope picker, Ctrl+P toggles the provider.
-
-A conversation’s scope and model survive host restarts and forks. Role edits
-seed future conversations only. A fresh composer’s choices apply to its next
-conversation, not to future defaults unless saved explicitly.
-
-Delegation accepts an optional canonical `provider/model-id`, selected from the
-subagent role’s configured scope, or uses that role’s default when omitted. The
-main agent sees worker and researcher options and defaults. `/thinking` sets
-startup thinking levels for main conversations and children. Model switches
-reapply the relevant setting, clamped to the selected model’s capabilities.
+Delegation accepts an optional canonical `provider/model-id` from the worker or
+researcher shortlist, or uses that role’s default when omitted. The main agent
+sees both roles’ shortlists and defaults. `/thinking` sets startup thinking levels
+for main conversations and children. Model switches reapply the relevant setting,
+clamped to the selected model’s capabilities.
 
 ## Host and clients
 
