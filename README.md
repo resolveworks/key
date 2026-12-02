@@ -15,6 +15,40 @@ inspect a worker’s branch, integrate changes, and answer you there.
 Open the conversation list to see each subagent’s transcript under its parent.
 Stopping the parent also stops its active subagents.
 
+## Models
+
+Key configures three independent model roles: main (the API root conversation),
+worker, and researcher. Each role has its own ordered, nonempty scope and a
+default that belongs to that scope. Nothing is inherited or chosen
+automatically: a role with no configured model fails when something uses it.
+
+`/model-defaults` opens the role settings in a combined scope and default
+picker. Tab targets current, main, worker, or researcher; current is omitted
+from a fresh composer that has no model yet. Enter toggles a model in the role’s
+scope, Ctrl+D makes it the role default and adds it to the scope, and Ctrl+S
+validates and saves. Esc closes and discards unsaved changes.
+
+`/scoped-models` opens the same picker on the current conversation’s scope, or
+on the scope a fresh composer will start with. Tab can instead target a role and
+edit its saved settings. Scope edits are staged; saving rejects a scope that
+removes the current model, so switch first and then remove it.
+
+`/model` lists the current scope in order. Enter changes only this
+conversation’s model. Ctrl+S changes the conversation and saves the current
+role’s default atomically, refusing a model outside the saved role scope.
+Ctrl+P and Ctrl+Shift+P cycle the current scope without changing defaults; in
+the scope picker, Ctrl+P toggles the provider.
+
+A conversation’s scope and model survive host restarts and forks. Role edits
+seed future conversations only. A fresh composer’s choices apply to its next
+conversation, not to future defaults unless saved explicitly.
+
+Delegation accepts an optional canonical `provider/model-id`, selected from the
+subagent role’s configured scope, or uses that role’s default when omitted. The
+main agent sees worker and researcher options and defaults. `/thinking` sets
+startup thinking levels for main conversations and children. Model switches
+reapply the relevant setting, clamped to the selected model’s capabilities.
+
 ## Host and clients
 
 The host owns durable sessions and the work running through them. Clients are
