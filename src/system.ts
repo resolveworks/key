@@ -92,10 +92,11 @@ async function workspace(git: Git, cwd: string | undefined): Promise<string | un
     : `Your workspace is ${cwd}, at a detached HEAD of ${repo}.`;
 }
 
-/** What a delegated child is: an implementation worker with its name, or a researcher. */
-export type Delegation =
-  | { readonly kind: "worker"; readonly name: string }
-  | { readonly kind: "researcher" };
+/** A delegated child's role and human-facing purpose. */
+export type Delegation = {
+  readonly kind: "worker" | "researcher";
+  readonly description: string;
+};
 
 /**
  * Read the delegation a child conversation's owner task carries, from the tool call
@@ -118,13 +119,14 @@ export async function delegationOf(tx: Tx, taskId: TaskId): Promise<Delegation |
         ? message.content.find((part) => part.type === "toolCall" && part.id === input.callId)
         : undefined;
   if (call?.type !== "toolCall") throw new Error(`delegation: task #${taskId} has no tool call`);
-  if (call.name === DELEGATE_IMPLEMENTATION) {
-    const name = call.arguments.name;
-    if (typeof name !== "string") throw new Error(`delegation: worker #${taskId} has no name`);
-    return { kind: "worker", name };
-  }
-  if (call.name === DELEGATE_RESEARCH) return { kind: "researcher" };
-  return undefined;
+  if (call.name !== DELEGATE_IMPLEMENTATION && call.name !== DELEGATE_RESEARCH) return undefined;
+  const description = call.arguments.description;
+  if (typeof description !== "string")
+    throw new Error(`delegation: task #${taskId} has no description`);
+  return {
+    kind: call.name === DELEGATE_IMPLEMENTATION ? "worker" : "researcher",
+    description,
+  };
 }
 
 /** One child's report, read from the answer its run committed. */
@@ -229,6 +231,10 @@ function subagentTools(git: Git) {
     description:
       "Delegate a self-contained implementation task to a worker in its own git worktree and branch. The call waits for the worker and returns its branch, name, and final report. Use it for substantial implementation work; make independent delegations in the same round to run them in parallel. Review the branch and integrate the result yourself.",
     parameters: obj({
+      description: str({
+        description:
+          "A short, one-line description of this delegation's purpose, shown to the user in the conversation list. Describe the work, not the branch name or detailed instructions.",
+      }),
       name: str({
         pattern: WORKER_NAME.source,
         description: "Lowercase kebab-case worker name; its branch is worker/<name>.",
@@ -305,6 +311,10 @@ function subagentTools(git: Git) {
     description:
       "Delegate a question to a researcher in a fresh conversation. The call waits for the researcher and returns its findings. Use it for investigations that benefit from isolated or parallel context; make independent delegations in the same round to run them in parallel. Research only; no code changes.",
     parameters: obj({
+      description: str({
+        description:
+          "A short, one-line description of this delegation's purpose, shown to the user in the conversation list. Describe the question to investigate, not the detailed instructions.",
+      }),
       prompt: str({
         description:
           "The task only: context specific to this assignment, question, relevant sources or scope, exact findings required, and success criteria. The researcher's project context is already in its system prompt; do not restate it. Research only; no code changes.",

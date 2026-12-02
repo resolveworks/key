@@ -54,7 +54,7 @@ async function childConversations(harness: Harness): Promise<readonly Conversati
 /** A delegation the model makes instead of editing the checkout itself. */
 function delegate(name: string, prompt: string, callId: string): AssistantMessage {
   return fauxAssistantMessage(
-    fauxToolCall("delegate_implementation", { name, prompt }, { id: callId }),
+    fauxToolCall("delegate_implementation", { description: name, name, prompt }, { id: callId }),
     {
       stopReason: "toolUse",
     },
@@ -229,12 +229,12 @@ describe("restart", () => {
             [
               fauxToolCall(
                 "delegate_implementation",
-                { name: "kid-a", prompt: "do a" },
+                { description: "Do a", name: "kid-a", prompt: "do a" },
                 { id: "call-a" },
               ),
               fauxToolCall(
                 "delegate_implementation",
-                { name: "kid-b", prompt: "do b" },
+                { description: "Do b", name: "kid-b", prompt: "do b" },
                 { id: "call-b" },
               ),
             ],

@@ -257,7 +257,11 @@ export function turn(text: string, children: readonly string[] = []) {
   return fauxAssistantMessage(
     [
       ...children.map((name) =>
-        fauxToolCall("delegate_implementation", { name, prompt: `task for ${name}` }),
+        fauxToolCall("delegate_implementation", {
+          description: name,
+          name,
+          prompt: `task for ${name}`,
+        }),
       ),
       fauxText(text),
     ],

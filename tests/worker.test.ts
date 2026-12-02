@@ -93,7 +93,11 @@ describe("a worker's run", () => {
       if (request.messages.at(-1)?.role === "toolResult")
         return fauxAssistantMessage("parent done");
       return fauxAssistantMessage(
-        fauxToolCall("delegate_implementation", { name, prompt: "ask the worker" }),
+        fauxToolCall("delegate_implementation", {
+          description: "Complete the worker task",
+          name,
+          prompt: "ask the worker",
+        }),
         { stopReason: "toolUse" },
       );
     };

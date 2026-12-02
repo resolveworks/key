@@ -112,7 +112,7 @@ export async function production(): Promise<HostOptions> {
 /** One line in the transcript picker: a conversation, what the row calls it, and where it runs. */
 export type Summary = {
   readonly id: number;
-  /** What the row calls it: a root's and a researcher's first prompt line, a worker's name. */
+  /** A root's first prompt line, or a delegation's description. */
   readonly title: string;
   /** What it is: a root, or the tool that owns it. */
   readonly role: Role;
@@ -590,12 +590,11 @@ export class Host {
           id,
           owner,
           role: delegation.kind,
-          ...(delegation.kind === "worker" ? { title: delegation.name } : {}),
+          title: delegation.description,
         });
       }
-      // Read each opening prompt and per-conversation document in the same commit, so every agent
-      // has the same title source and the list is one consistent picture. Drafts live only inside
-      // the commit, and the list needs just two scalars of the live one.
+      // Read root opening prompts and per-conversation documents in the same commit, so the list
+      // is one consistent picture. Drafts live only inside the commit.
       const detail: ListedConversation[] = [];
       for (const { id, owner, role, title } of listed) {
         const live = await tx.doc(LiveDoc, id as ConversationId);
@@ -663,7 +662,7 @@ type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
 /** The same conversation with what its run, its opening prompt, and its documents say. */
 type ListedConversation = ContextConversation & {
   readonly role: Role;
-  /** What the row calls it: a worker's name, or the opening prompt's first line. */
+  /** A root's first prompt line, or a delegation's description. */
   readonly title: string;
   readonly cwd: string | undefined;
   readonly streaming: boolean;
@@ -671,7 +670,7 @@ type ListedConversation = ContextConversation & {
   readonly failure: RunFailureReason | undefined;
 };
 
-/** A root's or a researcher's opening prompt line: the question it was started with. */
+/** A root's opening prompt line: the question it was started with. */
 async function opening(tx: Tx, id: ConversationId): Promise<string> {
   const first = (await tx.scanEntries({ conversationId: id, order: "ascending" }, 1)).items[0];
   const message = first?.model?.[0];

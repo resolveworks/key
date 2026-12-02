@@ -127,7 +127,7 @@ function delegate(name: string, prompt = `task for ${name}`, model?: string): As
   return fauxAssistantMessage(
     fauxToolCall(
       "delegate_implementation",
-      { name, prompt, ...(model === undefined ? {} : { model }) },
+      { description: name, name, prompt, ...(model === undefined ? {} : { model }) },
       { id: `call-${name}` },
     ),
     { stopReason: "toolUse" },
@@ -135,6 +135,29 @@ function delegate(name: string, prompt = `task for ${name}`, model?: string): As
 }
 
 describe("foreground children", () => {
+  it.each(["delegate_implementation", "delegate_research"])(
+    "%s requires a description before starting a child",
+    async (tool) => {
+      const { faux, harness } = await fresh();
+      resetGit();
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall(tool, { name: "a", prompt: "do the work" }), {
+          stopReason: "toolUse",
+        }),
+        turn("reported the missing description"),
+      ]);
+
+      const { conversation } = await completed(harness, "kick off");
+      const result = (await entries(harness, conversation)).find(
+        (entry) => entry.kind === "pi.tool-result",
+      )?.model?.[0];
+      expect(result).toMatchObject({ role: "toolResult", isError: true });
+      expect(JSON.stringify(result)).toContain("description");
+      expect(await childConversations(harness)).toEqual([]);
+      expect(gitCalls().filter(([verb]) => verb === "worktree")).toEqual([]);
+    },
+  );
+
   it("returns a worker's report and branch to the parent in the same conversation", async () => {
     const { faux, harness } = await fresh();
     resetGit();
@@ -186,8 +209,16 @@ describe("foreground children", () => {
         ? turn("integrated both")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
-              fauxToolCall("delegate_implementation", { name: "b", prompt: "task for b" }),
+              fauxToolCall("delegate_implementation", {
+                description: "Implement a",
+                name: "a",
+                prompt: "task for a",
+              }),
+              fauxToolCall("delegate_implementation", {
+                description: "Implement b",
+                name: "b",
+                prompt: "task for b",
+              }),
             ],
             { stopReason: "toolUse" },
           );
@@ -270,9 +301,13 @@ describe("foreground children", () => {
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("integrated findings")
-        : fauxAssistantMessage(fauxToolCall("delegate_research", { prompt: "investigate auth" }), {
-            stopReason: "toolUse",
-          });
+        : fauxAssistantMessage(
+            fauxToolCall("delegate_research", {
+              description: "Investigate authentication",
+              prompt: "investigate auth",
+            }),
+            { stopReason: "toolUse" },
+          );
     const step = route(parent, { "investigate auth": turn("RESEARCH-FINDINGS") });
     faux.setResponses([step, step, step]);
 
@@ -300,8 +335,15 @@ describe("delegation models", () => {
         ? turn("integrated both")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
-              fauxToolCall("delegate_research", { prompt: "investigate auth" }),
+              fauxToolCall("delegate_implementation", {
+                description: "Implement a",
+                name: "a",
+                prompt: "task for a",
+              }),
+              fauxToolCall("delegate_research", {
+                description: "Investigate authentication",
+                prompt: "investigate auth",
+              }),
             ],
             { stopReason: "toolUse" },
           );
@@ -332,11 +374,13 @@ describe("delegation models", () => {
         : fauxAssistantMessage(
             [
               fauxToolCall("delegate_implementation", {
+                description: "Implement a",
                 name: "a",
                 prompt: "task for a",
                 model: "faux/faux-2",
               }),
               fauxToolCall("delegate_research", {
+                description: "Investigate authentication",
                 prompt: "investigate auth",
                 model: "faux/faux-3",
               }),
@@ -368,8 +412,15 @@ describe("delegation models", () => {
         ? turn("continued after the unavailable roles")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
-              fauxToolCall("delegate_research", { prompt: "investigate auth" }),
+              fauxToolCall("delegate_implementation", {
+                description: "Implement a",
+                name: "a",
+                prompt: "task for a",
+              }),
+              fauxToolCall("delegate_research", {
+                description: "Investigate authentication",
+                prompt: "investigate auth",
+              }),
             ],
             { stopReason: "toolUse" },
           );
@@ -494,8 +545,15 @@ describe("delegation models", () => {
         ? turn("continued without the worker")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
-              fauxToolCall("delegate_research", { prompt: "investigate auth" }),
+              fauxToolCall("delegate_implementation", {
+                description: "Implement a",
+                name: "a",
+                prompt: "task for a",
+              }),
+              fauxToolCall("delegate_research", {
+                description: "Investigate authentication",
+                prompt: "investigate auth",
+              }),
             ],
             { stopReason: "toolUse" },
           );

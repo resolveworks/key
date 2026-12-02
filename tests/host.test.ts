@@ -295,8 +295,12 @@ describe("host", () => {
 
     const delegated = fauxAssistantMessage(
       [
-        fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
-        fauxToolCall("delegate_research", { prompt: "look into b" }),
+        fauxToolCall("delegate_implementation", {
+          description: "a",
+          name: "a",
+          prompt: "task for a",
+        }),
+        fauxToolCall("delegate_research", { description: "look into b", prompt: "look into b" }),
         fauxText("I delegated both."),
       ],
       { stopReason: "toolUse" },
@@ -816,6 +820,58 @@ describe("host", () => {
     await second.close();
   });
 
+  test("delegation descriptions stay fixed through follow-ups and a host restart", async () => {
+    await host.close();
+    const storage = new ReopenableStorage();
+    const setup = hostSetup(faux, storage);
+    host = await openHost(setup);
+    host.resume();
+    app = host.app;
+
+    const delegated = fauxAssistantMessage(
+      [
+        fauxToolCall("delegate_implementation", {
+          description: "Fix streaming cancellation",
+          name: "stream-fix",
+          prompt: "implement the streaming fix",
+        }),
+        fauxToolCall("delegate_research", {
+          description: "Explain crash recovery",
+          prompt: "investigate recovery details",
+        }),
+      ],
+      { stopReason: "toolUse" },
+    );
+    const answer = route(turn("reviewed both"), {
+      "implement the streaming fix": turn("implemented"),
+      "investigate recovery details": turn("findings"),
+    });
+    faux.setResponses([delegated, answer, answer, answer]);
+    const root = await runId("split the work\nHere are the full instructions.");
+    await settled(host, root);
+    const before = host.summaries.map(({ id, title, role }) => ({ id, title, role }));
+    expect(before).toHaveLength(3);
+    expect(before[0]).toEqual({ id: root, title: "split the work", role: "root" });
+    expect(before).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: "Fix streaming cancellation", role: "worker" }),
+        expect.objectContaining({ title: "Explain crash recovery", role: "researcher" }),
+      ]),
+    );
+
+    faux.setResponses([turn("follow-up done"), turn("follow-up done")]);
+    for (const child of before.filter(({ role }) => role !== "root")) {
+      await host.continue(child.id, "A different follow-up assignment");
+      await answered(child.id, "follow-up done");
+    }
+    expect(host.summaries.map(({ id, title, role }) => ({ id, title, role }))).toEqual(before);
+
+    await host.close();
+    storage.reopen();
+    host = await openHost(setup);
+    expect(host.summaries.map(({ id, title, role }) => ({ id, title, role }))).toEqual(before);
+  });
+
   test("a restarted host's first list carries the recovered run", async () => {
     // A run still in flight when the host died recovers as live: the list the reopened host
     // publishes at open says streaming and does not flag.
@@ -1015,18 +1071,26 @@ describe("host", () => {
     expect(await invalid.text()).toContain("/at");
   });
 
-  test("a delegating root lists its worker by name beneath it", async () => {
+  test("a delegating root lists its worker's purpose beneath it", async () => {
+    const delegated = fauxAssistantMessage(
+      fauxToolCall("delegate_implementation", {
+        description: "Fix cancellation during streaming",
+        name: "a",
+        prompt: "task for a",
+      }),
+      { stopReason: "toolUse" },
+    );
     const answer = route(turn("summed"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
+    faux.setResponses([delegated, answer, answer]);
     const list = await openList();
     await runId("kick off");
     const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
     await list.close();
 
-    // A root is its question; a worker is its name, and the role comes from the tool that owns it.
+    // The title describes the work; the role comes from the tool that owns it.
     expect(listed.map(({ title, depth, role }) => ({ title, depth, role }))).toEqual([
       { title: "kick off", depth: 0, role: "root" },
-      { title: "a", depth: 1, role: "worker" },
+      { title: "Fix cancellation during streaming", depth: 1, role: "worker" },
     ]);
     // The child's conversation lists beneath its root.
     expect(listed[1].id).toBeGreaterThan(listed[0].id);
@@ -1034,10 +1098,11 @@ describe("host", () => {
     expect(listed[1].cwd).toContain(`${join(dataDir(), "worktrees")}/`);
   });
 
-  test("a researcher is named by the question it was asked and keeps its root's place", async () => {
+  test("a researcher lists its purpose rather than its instructions and keeps its root's place", async () => {
     const delegated = fauxAssistantMessage(
       [
         fauxToolCall("delegate_research", {
+          description: "Check list description rendering",
           prompt: "does SelectList paint descriptions?\nand how wide",
         }),
         fauxText("I started a researcher."),
@@ -1059,7 +1124,7 @@ describe("host", () => {
     // The root carries the question; the researcher wears its own role and title.
     expect(listed.map(({ title, attention, role }) => ({ title, attention, role }))).toEqual([
       { title: "research the list", attention: true, role: "root" },
-      { title: "does SelectList paint descriptions?", attention: false, role: "researcher" },
+      { title: "Check list description rendering", attention: false, role: "researcher" },
     ]);
     // A researcher reads where its root runs, with the researcher's read-only instructions.
     expect(listed[1].cwd).toBe(cwd);
