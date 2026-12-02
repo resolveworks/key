@@ -20,7 +20,7 @@ const roles = (root: RoleModel): RoleModels => ({ root });
 describe("role defaults", () => {
   test("a role without a default names itself and the command that sets one", () => {
     expect(() => roleDefault("researcher", {})).toThrow(
-      "no model for role researcher: set one with /model-defaults",
+      "no model for role researcher: set one with /model",
     );
   });
 

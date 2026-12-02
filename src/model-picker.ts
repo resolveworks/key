@@ -1,11 +1,11 @@
-// The current-model picker over the whole catalog, and the role-default picker tabbed across the
-// three roles.
+// One whole-catalog picker for the active model and each role's startup default.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import {
   Container,
   type Focusable,
   getKeybindings,
+  matchesKey,
   Spacer,
   Text,
   type TUI,
@@ -37,78 +37,27 @@ const empty = (query: string): string =>
 type ModelPickerOptions = {
   readonly models: readonly ModelInfo[];
   readonly current?: ModelRef;
+  readonly role: Role;
+  readonly roles: RoleModels;
   readonly onSelect: (model: ModelInfo) => void;
+  readonly onSave: (role: Role, model: ModelInfo) => void;
   readonly onCancel: () => void;
 };
 
 export class ModelPicker extends Container implements Focusable {
   readonly capturesViewportInput = true;
 
+  #options: ModelPickerOptions;
+  #roles: RoleModels;
+  #index: number;
   #header = new Text("", 0, 0);
-  #hint = new Text("", 0, 0);
   #list: FilterList<ModelInfo>;
 
   constructor(tui: TUI, options: ModelPickerOptions) {
     super();
-    this.#header.setText(
-      `${style.muted("current")} ${options.current === undefined ? style.dim("(unset)") : style.accent(modelName(options.current))}`,
-    );
-    this.#hint.setText(style.muted("enter chooses · esc closes"));
-    this.#list = new FilterList(tui, {
-      keyOf: (model) => modelKey(ref(model)),
-      item: (model) => ({ label: label(model) }),
-      search: searchText,
-      empty,
-      placeholder: "type to narrow",
-      onSelect: options.onSelect,
-      onCancel: options.onCancel,
-    });
-    this.#list.select(options.current === undefined ? undefined : modelKey(options.current));
-    this.#list.rebuild(options.models);
-    this.addChild(new Spacer(1));
-    this.addChild(this.#header);
-    this.addChild(this.#list);
-    this.addChild(new Spacer(1));
-    this.addChild(this.#hint);
-  }
-
-  get focused(): boolean {
-    return this.#list.focused;
-  }
-
-  set focused(value: boolean) {
-    this.#list.focused = value;
-  }
-
-  handleInput(data: string): void {
-    this.#list.handleInput(data);
-  }
-}
-
-type DefaultPickerOptions = {
-  readonly models: readonly ModelInfo[];
-  readonly roles: RoleModels;
-  readonly onSave: (role: Role, model: ModelInfo) => void;
-  readonly onCancel: () => void;
-};
-
-/** One role's default at a time: tab picks the role, enter saves the highlighted model for it. */
-export class DefaultPicker extends Container implements Focusable {
-  readonly capturesViewportInput = true;
-
-  #models: readonly ModelInfo[];
-  #roles: RoleModels;
-  #index = 0;
-  #onSave: (role: Role, model: ModelInfo) => void;
-  #header = new Text("", 0, 0);
-  #hint = new Text("", 0, 0);
-  #list: FilterList<ModelInfo>;
-
-  constructor(tui: TUI, options: DefaultPickerOptions) {
-    super();
-    this.#models = options.models;
+    this.#options = options;
     this.#roles = options.roles;
-    this.#onSave = options.onSave;
+    this.#index = ROLES.indexOf(options.role);
     this.#list = new FilterList(tui, {
       keyOf: (model) => modelKey(ref(model)),
       item: (model) => ({
@@ -117,15 +66,24 @@ export class DefaultPicker extends Container implements Focusable {
       search: searchText,
       empty,
       placeholder: "type to narrow",
-      onSelect: (model) => this.#onSave(this.#role, model),
+      onSelect: options.onSelect,
       onCancel: options.onCancel,
     });
-    this.#hint.setText(style.muted("tab role · enter saves default · esc closes"));
+    this.#list.select(options.current === undefined ? undefined : modelKey(options.current));
     this.addChild(new Spacer(1));
+    this.addChild(
+      new Text(
+        `${style.muted("current")} ${options.current === undefined ? style.dim("(unset)") : style.accent(modelName(options.current))}`,
+        0,
+        0,
+      ),
+    );
     this.addChild(this.#header);
     this.addChild(this.#list);
     this.addChild(new Spacer(1));
-    this.addChild(this.#hint);
+    this.addChild(
+      new Text(style.muted("enter chooses · tab role · ctrl+s saves default · esc closes"), 0, 0),
+    );
     this.#refresh();
   }
 
@@ -137,7 +95,7 @@ export class DefaultPicker extends Container implements Focusable {
     this.#list.focused = value;
   }
 
-  /** Reflect a default the host accepted. */
+  /** Reflect a default the host accepted without changing the active model. */
   setDefault(role: Role, model: ModelRef): void {
     this.#roles = {
       ...this.#roles,
@@ -149,10 +107,15 @@ export class DefaultPicker extends Container implements Focusable {
   handleInput(data: string): void {
     if (getKeybindings().matches(data, "tui.input.tab")) {
       this.#index = (this.#index + 1) % ROLES.length;
+      const saved = this.#roles[this.#role]?.default;
+      this.#list.select(saved === undefined ? undefined : modelKey(saved));
       this.#refresh();
-      return;
+    } else if (matchesKey(data, "ctrl+s")) {
+      const selected = this.#list.selected;
+      if (selected !== undefined) this.#options.onSave(this.#role, selected);
+    } else {
+      this.#list.handleInput(data);
     }
-    this.#list.handleInput(data);
   }
 
   get #role(): Role {
@@ -172,7 +135,6 @@ export class DefaultPicker extends Container implements Focusable {
     this.#header.setText(
       `${style.muted("role")}  ${tabs}  ${style.muted("·")}  ${style.muted("default")} ${saved === undefined ? style.dim("(unset)") : style.accent(modelName(saved))}`,
     );
-    this.#list.select(saved === undefined ? undefined : modelKey(saved));
-    this.#list.rebuild(this.#models);
+    this.#list.rebuild(this.#options.models);
   }
 }

@@ -62,7 +62,7 @@ export function assertScope(scope: readonly ModelRef[]): void {
 /** The role's configured default; a role without one points at the command that sets it. */
 export function roleDefault(role: Role, models: RoleModels): ModelRef {
   const ref = models[role]?.default;
-  if (ref === undefined) throw new Error(`no model for role ${role}: set one with /model-defaults`);
+  if (ref === undefined) throw new Error(`no model for role ${role}: set one with /model`);
   return ref;
 }
 

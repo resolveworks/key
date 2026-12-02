@@ -1,12 +1,11 @@
-// The pickers as behaviour: the whole-catalog current choice, the role-default tabs, the thinking
-// picker's target tabs, and escape leaving either.
+// The pickers as behaviour: current models, role defaults, thinking levels, and escape.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { Target } from "../src/defaults.ts";
-import { DefaultPicker, ModelPicker } from "../src/model-picker.ts";
-import type { ModelInfo, RoleModels } from "../src/models.ts";
+import { ModelPicker } from "../src/model-picker.ts";
+import type { ModelInfo, Role, RoleModels } from "../src/models.ts";
 import { THINKING_LEVELS, type ThinkingDefaults } from "../src/thinking.ts";
 import { ThinkingPicker } from "../src/thinking-picker.ts";
 
@@ -44,14 +43,27 @@ describe("ModelPicker", () => {
   const open = ({
     current,
     list = models,
+    roles = {},
+    role = "root",
   }: {
     readonly current?: ModelRef;
     readonly list?: readonly ModelInfo[];
+    readonly roles?: RoleModels;
+    readonly role?: Role;
   } = {}) => {
     const onSelect = vi.fn();
+    const onSave = vi.fn();
     const onCancel = vi.fn();
-    const picker = new ModelPicker(tui, { models: list, current, onSelect, onCancel });
-    return { picker, onSelect, onCancel };
+    const picker = new ModelPicker(tui, {
+      models: list,
+      current,
+      roles,
+      role,
+      onSelect,
+      onSave,
+      onCancel,
+    });
+    return { picker, onSelect, onSave, onCancel };
   };
 
   const rows = (picker: { render(width: number): readonly string[] }): string[] =>
@@ -73,15 +85,17 @@ describe("ModelPicker", () => {
     expect(screen).toContain("current deepseek/pro");
     expect(screen).toContain("enter chooses");
     expect(screen).toContain("esc closes");
-    expect(screen).not.toContain("ctrl+s");
+    expect(screen).toContain("ctrl+s saves default");
     expect(drawn(open().picker)).toContain("current (unset)");
   });
 
-  test("enter chooses the highlighted model; no key saves a default", () => {
-    const { picker, onSelect } = open({ current: pro });
+  test("enter chooses the highlighted model; ctrl+s only saves the role default", () => {
+    const { picker, onSelect, onSave } = open({ current: pro });
     picker.handleInput(ENTER);
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "pro" }));
+    expect(onSave).not.toHaveBeenCalled();
     picker.handleInput(CTRL_S);
+    expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "pro" }));
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
@@ -118,62 +132,63 @@ describe("ModelPicker", () => {
     picker.handleInput(ENTER);
     expect(onSelect).not.toHaveBeenCalled();
   });
-});
 
-describe("DefaultPicker", () => {
-  const open = (roles: RoleModels = {}) => {
-    const onSave = vi.fn();
-    const onCancel = vi.fn();
-    const picker = new DefaultPicker(tui, {
-      models,
-      roles,
-      onSave,
-      onCancel,
-    });
-    return { picker, onSave, onCancel };
-  };
-
-  test("the tabs are all three roles, with the active role's default and no staged shortcut", () => {
+  test("the tabs are all three roles, with the active role's default", () => {
     const screen = drawn(open().picker);
     expect(screen).toContain("[main]");
     expect(screen).toContain("worker");
     expect(screen).toContain("researcher");
     expect(screen).toContain("default (unset)");
-    expect(screen).toContain("enter saves default");
-    expect(screen).not.toContain("ctrl+d");
-    expect(screen).not.toContain("ctrl+s");
+    expect(screen).toContain("ctrl+s saves default");
   });
 
-  test("enter saves just the highlighted model for the active role", () => {
+  test("ctrl+s saves just the highlighted model for the active role", () => {
     const { picker, onSave } = open();
     picker.handleInput(DOWN);
-    picker.handleInput(ENTER);
+    picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "sonnet" }));
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
   test("tab walks every role and keeps each role's saved default in view", () => {
-    const { picker, onSave } = open({ root: { scope: [], default: sonnet } });
+    const { picker, onSave } = open({ roles: { root: { scope: [], default: sonnet } } });
     expect(drawn(picker)).toContain("(default)");
     picker.handleInput(TAB);
     expect(drawn(picker)).toContain("[worker]");
     expect(drawn(picker)).toContain("default (unset)");
-    picker.handleInput(ENTER);
+    picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenLastCalledWith("worker", expect.objectContaining({ id: "flash" }));
     picker.handleInput(TAB);
     expect(drawn(picker)).toContain("[researcher]");
-    picker.handleInput(ENTER);
+    picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenLastCalledWith("researcher", expect.objectContaining({ id: "flash" }));
   });
 
   test("an accepted default lands in the header and stays the selection", () => {
-    const { picker, onSave } = open();
+    const { picker, onSave } = open({ current: pro });
     picker.setDefault("root", pro);
     const screen = drawn(picker);
     expect(screen).toContain("default deepseek/pro");
     expect(screen).toContain("→ deepseek/pro (Pro) (default)");
-    picker.handleInput(ENTER);
+    picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "pro" }));
+  });
+
+  test("opens on the context's role and keeps Enter independent of the default tab", () => {
+    const { picker, onSelect, onSave } = open({ current: pro, role: "worker" });
+    expect(drawn(picker)).toContain("[worker]");
+    picker.handleInput(TAB);
+    expect(drawn(picker)).toContain("[researcher]");
+    picker.handleInput(ENTER);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "flash" }));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  test("an empty search result cannot save a default", () => {
+    const { picker, onSave } = open();
+    picker.handleInput("zz");
+    picker.handleInput(CTRL_S);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   test("escape cancels without saving", () => {

@@ -13,7 +13,6 @@ import type {
   UsageState,
 } from "@earendil-works/pi-durable";
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { modelName } from "./models.ts";
 import { style } from "./theme.ts";
 import { DEFAULT_THINKING_LEVEL } from "./thinking.ts";
 
@@ -142,8 +141,10 @@ export class Footer implements Component {
     }`;
     const lines = [truncateToWidth(place, width, style.dim("..."))];
     if (open === undefined) {
-      if (shown.model !== undefined)
-        lines.push(truncateToWidth(style.dim(modelName(shown.model)), width, ""));
+      if (shown.model !== undefined) {
+        const name = truncateToWidth(shown.model.modelId, width, "");
+        lines.push(style.dim(`${" ".repeat(Math.max(0, width - visibleWidth(name)))}${name}`));
+      }
       return lines;
     }
 

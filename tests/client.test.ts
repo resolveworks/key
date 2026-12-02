@@ -77,7 +77,7 @@ const roles = (scope: readonly ModelRef[] = [flash, chat, plain], start = flash)
 
 type Conversation = {
   readonly id: number;
-  readonly role: "root";
+  readonly role: "root" | "worker" | "researcher";
   model: ModelRef;
   readonly cwd: string;
 };
@@ -108,7 +108,7 @@ class Fixture {
     this.roles = options.roles ?? roles();
     const conversation: Conversation = {
       id: options.conversation?.id ?? 1,
-      role: "root",
+      role: options.conversation?.role ?? "root",
       model: options.conversation?.model ?? { ...flash },
       cwd: options.conversation?.cwd ?? "/key/repo",
     };
@@ -184,7 +184,7 @@ class Fixture {
     return [...this.conversations.values()].map((conversation) => ({
       id: conversation.id,
       title: `conversation ${conversation.id}`,
-      role: "root",
+      role: conversation.role,
       cwd: conversation.cwd,
       depth: 0,
       streaming: false,
@@ -385,6 +385,9 @@ const until = async (check: () => boolean, what: string, timeout = 3_000): Promi
     await sleep(5);
   }
 };
+
+const modelShown = (screen: string, model: string): boolean =>
+  screen.split("\n").some((line) => line.length === 100 && line.endsWith(model));
 
 /** Open the client over a fixture with a fake terminal, and hand back the keys and screen. */
 const launch = async (fixture: Fixture) => {
@@ -722,11 +725,11 @@ describe("current model", () => {
       );
       await until(() => screen().includes("current deepseek/flash"), "the model picker");
       expect(modelRows(screen())).toEqual([
-        "→ deepseek/flash (Flash)",
+        "→ deepseek/flash (Flash) (default)",
         "deepseek/chat (Chat)",
         "deepseek/plain (Plain)",
       ]);
-      expect(screen()).not.toContain("default deepseek/flash");
+      expect(screen()).toContain("default deepseek/flash");
 
       await press(terminal, "\x1b[B");
       await press(terminal, "\r");
@@ -793,7 +796,8 @@ describe("current model", () => {
         JSON.stringify({ direction: "forward" }),
         JSON.stringify({ direction: "forward" }),
       ]);
-      await until(() => screen().includes("model deepseek/plain"), "the cycle notice");
+      await until(() => modelShown(screen(), "plain • high"), "the updated footer");
+      expect(screen()).not.toContain("model deepseek/plain");
 
       // Kitty reports Ctrl+Shift+P distinctly from Ctrl+P.
       await press(terminal, "\x1b[112;6u");
@@ -885,13 +889,13 @@ describe("current model", () => {
     try {
       await press(terminal, "/model");
       await press(terminal, "\r");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 1, "the catalog");
+      await until(() => fixture.requestsTo("GET", "/api/models").length === 2, "the catalog");
       await until(() => screen().includes("current (unset)"), "the unconfigured current model");
       expect(modelRows(screen())).toHaveLength(3);
 
       await press(terminal, "\x1b[B");
       await press(terminal, "\r");
-      await until(() => screen().includes("deepseek/chat"), "the pending model");
+      await until(() => modelShown(screen(), "chat"), "the pending model");
       expect(fixture.roles).toEqual({});
       expect(fixture.requestsTo("POST", "/api/models/roles/default")).toEqual([]);
       expect(fixture.requestsTo("POST", "/api/models/roles/scope")).toEqual([]);
@@ -918,14 +922,15 @@ describe("current model", () => {
     try {
       await press(terminal, "\x10");
       await until(
-        () => fixture.requestsTo("GET", "/api/models").length === 1,
+        () => fixture.requestsTo("GET", "/api/models").length === 2,
         "the live shortlist",
       );
-      await until(() => screen().includes("model deepseek/chat"), "the first shortlist model");
+      await until(() => modelShown(screen(), "chat"), "the first shortlist model");
+      expect(screen()).not.toContain("model deepseek/chat");
 
       await press(terminal, "\x1b[112;6u");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 2, "the backward read");
-      await until(() => screen().includes("model deepseek/plain"), "the wrapped shortlist");
+      await until(() => fixture.requestsTo("GET", "/api/models").length === 3, "the backward read");
+      await until(() => modelShown(screen(), "plain"), "the wrapped shortlist");
       expect(fixture.roles.root?.default).toBeUndefined();
       expect(fixture.requestsTo("POST", "/api/models/roles/default")).toEqual([]);
     } finally {
@@ -942,26 +947,26 @@ describe("current model", () => {
     try {
       // The unavailable model is in the shortlist but not next: entering at flash is fine.
       await press(terminal, "\x10");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 1, "the first cycle");
-      await until(() => screen().includes("model deepseek/flash"), "the available first model");
+      await until(() => fixture.requestsTo("GET", "/api/models").length === 2, "the first cycle");
+      await until(() => modelShown(screen(), "flash"), "the available first model");
 
       // Stepping onto it fails, and the pending model stays where it was.
       await press(terminal, "\x10");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 2, "the refused cycle");
+      await until(() => fixture.requestsTo("GET", "/api/models").length === 3, "the refused cycle");
       await until(
         () => screen().includes("model retired/gone is not available"),
         "the unavailable next model's refusal",
       );
-      expect(screen()).toContain("deepseek/flash");
-      expect(screen()).not.toContain("model deepseek/chat");
+      expect(modelShown(screen(), "flash")).toBe(true);
+      expect(modelShown(screen(), "chat")).toBe(false);
 
       // The unavailable entry stays inert: stepping the other way reaches the next available model.
       await press(terminal, "\x1b[112;6u");
       await until(
-        () => fixture.requestsTo("GET", "/api/models").length === 3,
+        () => fixture.requestsTo("GET", "/api/models").length === 4,
         "the available step",
       );
-      await until(() => screen().includes("model deepseek/chat"), "the available neighbour");
+      await until(() => modelShown(screen(), "chat"), "the available neighbour");
     } finally {
       session.close();
       await fixture.close();
@@ -975,11 +980,11 @@ describe("current model", () => {
     try {
       await press(terminal, "\x10");
       await until(
-        () => fixture.requestsTo("GET", "/api/models").length === 1,
+        () => fixture.requestsTo("GET", "/api/models").length === 2,
         "the one-model cycle",
       );
-      await until(() => screen().includes("model deepseek/flash"), "the same model's notice");
-      expect(screen()).toContain("deepseek/flash");
+      await until(() => modelShown(screen(), "flash"), "the same model's footer");
+      expect(screen()).not.toContain("model deepseek/flash");
 
       await until(() => screen().includes("new trajectory · type to start"), "the launch cwd");
       await press(terminal, "solo");
@@ -1014,9 +1019,8 @@ describe("current model", () => {
       await until(() => screen().includes("current deepseek/flash"), "the model picker");
       await press(terminal, "\x1b[B");
       await press(terminal, "\r");
-      await until(() => screen().includes("deepseek/chat"), "the pending model");
       await until(() => screen().includes("new trajectory · type to start"), "the launch cwd");
-      expect(screen()).toContain("deepseek/chat");
+      expect(modelShown(screen(), "chat")).toBe(true);
 
       await press(terminal, "still chat");
       await press(terminal, "\r");
@@ -1108,19 +1112,84 @@ describe("model settings", () => {
   const body = (logged: Logged | undefined): unknown =>
     logged === undefined ? undefined : JSON.parse(logged.body);
 
-  test("model-defaults saves all three defaults independently, with no shortlists touched", async () => {
+  test("the fresh composer shows its configured default at the bottom right without a notice", async () => {
+    const fixture = new Fixture({ roles: { root: stored([], chat) } });
+    await fixture.start();
+    const { session, screen } = await launch(fixture);
+    try {
+      await until(() => modelShown(screen(), "chat"), "the default model in the footer");
+      expect(screen()).not.toContain("model deepseek/chat");
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a worker's /model opens on worker and saves its default without switching its model", async () => {
+    const fixture = new Fixture();
+    fixture.conversations.set(2, { id: 2, role: "worker", model: { ...flash }, cwd: "/key/repo" });
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await press(terminal, "\x0c");
+      await until(() => screen().includes("conversation 2"), "the worker in the list");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\r");
+      await until(() => screen().includes("empty transcript"), "the worker transcript");
+      await press(terminal, "/model");
+      await press(terminal, "\r");
+      await until(() => screen().includes("[worker]"), "the worker's model picker");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\x13");
+      await until(() => screen().includes("default deepseek/chat"), "the saved worker default");
+      expect(fixture.roles.worker?.default).toEqual(chat);
+      expect(fixture.roles.root?.default).toEqual(flash);
+      expect(fixture.conversation(2).model).toEqual(flash);
+      expect(screen()).toContain("current deepseek/flash");
+      expect(fixture.requestsTo("POST", "/api/conversations/2/model")).toEqual([]);
+      await press(terminal, "\x1b");
+      await until(() => modelShown(screen(), "flash • high"), "the unchanged active model");
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a refused default save keeps the picker, saved default, and active model unchanged", async () => {
+    const fixture = new Fixture();
+    fixture.rejectRoleSave = true;
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await press(terminal, "/model");
+      await press(terminal, "\r");
+      await until(() => screen().includes("[main]"), "the model picker");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\x13");
+      await until(() => screen().includes("Error: save refused"), "the refused default");
+      expect(screen()).toContain("default deepseek/flash");
+      expect(screen()).toContain("current deepseek/flash");
+      expect(fixture.roles.root?.default).toEqual(flash);
+      await press(terminal, "\x1b");
+      await until(() => modelShown(screen(), "flash"), "the unchanged composer model");
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("/model saves all three defaults independently, with no active model or shortlists touched", async () => {
     const fixture = new Fixture({ roles: {} });
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {
-      await press(terminal, "/model-defaults");
+      await press(terminal, "/model");
       await press(terminal, "\r");
-      await until(() => screen().includes("[main]"), "the default editor");
+      await until(() => screen().includes("[main]"), "the model picker");
       expect(screen()).toContain("default (unset)");
-      expect(screen()).not.toContain("ctrl+d");
-      expect(screen()).not.toContain("ctrl+s");
+      expect(screen()).toContain("ctrl+s saves default");
 
-      await press(terminal, "\r");
+      await press(terminal, "\x13");
       await until(
         () => fixture.requestsTo("POST", "/api/models/roles/default").length === 1,
         "the main default",
@@ -1136,7 +1205,7 @@ describe("model settings", () => {
       await until(() => screen().includes("[worker]"), "the worker tab");
       expect(screen()).toContain("default (unset)");
       await press(terminal, "\x1b[B");
-      await press(terminal, "\r");
+      await press(terminal, "\x13");
       await until(
         () => fixture.requestsTo("POST", "/api/models/roles/default").length === 2,
         "the worker default",
@@ -1151,7 +1220,7 @@ describe("model settings", () => {
       await until(() => screen().includes("[researcher]"), "the researcher tab");
       await press(terminal, "\x1b[B");
       await press(terminal, "\x1b[B");
-      await press(terminal, "\r");
+      await press(terminal, "\x13");
       await until(
         () => fixture.requestsTo("POST", "/api/models/roles/default").length === 3,
         "the researcher default",
@@ -1166,7 +1235,11 @@ describe("model settings", () => {
         worker: { scope: [], default: chat },
         researcher: { scope: [], default: plain },
       });
+      expect(screen()).toContain("current (unset)");
+      expect(fixture.requestsTo("POST", "/api/conversations/1/model")).toEqual([]);
       expect(fixture.requestsTo("POST", "/api/models/roles/scope")).toEqual([]);
+      await press(terminal, "\x1b");
+      await until(() => modelShown(screen(), "flash"), "the new main default in the footer");
     } finally {
       session.close();
       await fixture.close();
@@ -1240,9 +1313,9 @@ describe("model settings", () => {
     const { terminal, session, screen } = await launch(fixture);
     try {
       await openTranscript(terminal, screen);
-      await press(terminal, "/model-defaults");
+      await press(terminal, "/model");
       await press(terminal, "\r");
-      await until(() => screen().includes("[main]"), "the unconfigured default editor");
+      await until(() => screen().includes("[main]"), "the unconfigured model picker");
       expect(screen()).toContain("default (unset)");
       expect(screen()).not.toContain("no model for role");
 
@@ -1265,10 +1338,10 @@ describe("model settings", () => {
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {
-      await press(terminal, "/model-defaults");
+      await press(terminal, "/model");
       await press(terminal, "\r");
-      await until(() => screen().includes("[main]"), "the default editor");
-      await press(terminal, "\r");
+      await until(() => screen().includes("[main]"), "the model picker");
+      await press(terminal, "\x13");
       await until(
         () => fixture.requestsTo("POST", "/api/models/roles/default").length === 1,
         "the pending default save",

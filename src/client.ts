@@ -43,7 +43,7 @@ import { dot, Footer, type Stats } from "./footer.ts";
 import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
-import { DefaultPicker, ModelPicker } from "./model-picker.ts";
+import { ModelPicker } from "./model-picker.ts";
 import {
   type ModelInfo,
   modelKey,
@@ -99,7 +99,6 @@ type Mode =
 
 type Overlay =
   | ModelPicker
-  | DefaultPicker
   | ScopePicker
   | ThinkingPicker
   | LoginPicker
@@ -135,6 +134,7 @@ export async function open(
   let incoming: Promise<void> = Promise.resolve();
   let stats: Stats | undefined;
   let contextTokens = 0;
+  let defaultModel: ModelRef | undefined;
   /** A failed action, shown once until the next state replaces it. */
   let notice: string | undefined;
   let starting = false;
@@ -290,7 +290,7 @@ export async function open(
           ? "new trajectory · choose a directory with /new <path>"
           : "new trajectory · type to start";
       show([new Text(style.dim(instruction), 0, 0)]);
-      footer.show(mode.view.cwd, mode.view.model);
+      footer.show(mode.view.cwd, mode.view.model ?? defaultModel);
     } else {
       const id = mode.view.id;
       showPrompt();
@@ -344,7 +344,9 @@ export async function open(
   /** The catalog and the stored roles, read fresh whenever a model choice needs them. */
   const readSettings = async (): Promise<ModelSettings> => {
     const response = await call(() => client.api.models.$get());
-    return await response.json();
+    const settings = await response.json();
+    defaultModel = settings.roles.root?.default;
+    return settings;
   };
 
   /** Change the composer without moving the screen: the view that shows it keeps showing it. */
@@ -390,48 +392,20 @@ export async function open(
     swap(next);
   };
 
-  /** The whole catalog with the active context's model selected: the open transcript's current
-   * model, or the fresh composer's pending model. Enter changes only that model. */
+  /** Enter changes the active model; saving a role default leaves the active context alone. */
   const showModels = async (back: View): Promise<void> => {
     const ticket: PickerTicket = { current: true };
-    if (back.kind === "new") {
-      await overlay(back, async () => {
-        const settings = await readSettings();
-        return new ModelPicker(tui, {
-          models: settings.models,
-          current: back.model ?? settings.roles.root?.default,
-          onSelect: (chosen) => chooseFresh(ticket, chosen),
-          onCancel: () => {
-            ticket.current = false;
-            swap(closeTo(back));
-          },
-        });
-      });
-      return;
-    }
     await overlay(back, async () => {
       const settings = await readSettings();
-      const response = await call(() =>
-        client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
-      );
-      const current = await response.json();
-      return new ModelPicker(tui, {
-        models: settings.models,
-        current: current.model,
-        onSelect: (chosen) => void chooseConversation(back, ticket, chosen),
-        onCancel: () => {
-          ticket.current = false;
-          swap(back);
-        },
-      });
-    });
-  };
-
-  /** The three role tabs, each saving just the chosen default; unconfigured roles open empty. */
-  const showDefaults = async (back: View): Promise<void> => {
-    await overlay(back, async () => {
-      const settings = await readSettings();
-      let picker: DefaultPicker;
+      const current =
+        back.kind === "new"
+          ? { role: "root" as const, model: back.model ?? settings.roles.root?.default }
+          : await (
+              await call(() =>
+                client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
+              )
+            ).json();
+      let picker: ModelPicker;
       const save = async (role: Role, chosen: ModelInfo): Promise<void> => {
         try {
           await call(() =>
@@ -439,7 +413,9 @@ export async function open(
               json: { role, provider: chosen.provider, modelId: chosen.id },
             }),
           );
-          picker.setDefault(role, { provider: chosen.provider, modelId: chosen.id });
+          const model = { provider: chosen.provider, modelId: chosen.id };
+          if (role === "root") defaultModel = model;
+          picker.setDefault(role, model);
           if (mode.kind === "overlay" && mode.picker === picker) {
             notice = undefined;
             render();
@@ -448,11 +424,20 @@ export async function open(
           if (mode.kind === "overlay" && mode.picker === picker) fail(error);
         }
       };
-      picker = new DefaultPicker(tui, {
+      picker = new ModelPicker(tui, {
         models: settings.models,
+        current: current.model,
+        role: current.role,
         roles: settings.roles,
+        onSelect: (chosen) => {
+          if (back.kind === "new") chooseFresh(ticket, chosen);
+          else void chooseConversation(back, ticket, chosen);
+        },
         onSave: (role, chosen) => void save(role, chosen),
-        onCancel: () => swap(closeTo(back)),
+        onCancel: () => {
+          ticket.current = false;
+          swap(closeTo(back));
+        },
       });
       return picker;
     });
@@ -717,7 +702,6 @@ export async function open(
     ["/list", showList],
     ["/model", () => void showModels(place())],
     ["/scoped-models", () => void showScopes(place())],
-    ["/model-defaults", () => void showDefaults(place())],
     ["/thinking", () => void showThinking("conversation", place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
@@ -730,16 +714,12 @@ export async function open(
     direction: "forward" | "backward",
   ): Promise<void> => {
     try {
-      const response = await call(() =>
+      await call(() =>
         client.api.conversations[":id"].model.cycle.$post({
           param: { id: String(id) },
           json: { direction },
         }),
       );
-      const { model } = await response.json();
-      if (openConversation() !== id) return;
-      notice = `model ${modelName(model)}`;
-      render();
     } catch (error) {
       if (openConversation() !== id) return;
       fail(error);
@@ -770,7 +750,7 @@ export async function open(
         if (!available) throw new Error(`model ${modelName(model)} is not available`);
         updateComposer({ ...composer, model });
         if (mode.kind !== "view" || mode.view.kind !== "new") return;
-        notice = `model ${modelName(model)}`;
+        notice = undefined;
         render();
       } catch (error) {
         if (composerEpoch !== epoch || mode.kind !== "view" || mode.view.kind !== "new") return;
@@ -902,6 +882,8 @@ export async function open(
     }
     render();
   });
+
+  void readSettings().then(render).catch(fail);
 
   // The launch directory is a hint: a remote host may not have it. An explicit `/new` that
   // resolves first starts a new pending choice and wins over this slower answer.

@@ -112,7 +112,7 @@ describe("provider", () => {
 });
 
 describe("model scope commands", () => {
-  test("/scoped-models and /model-defaults complete beside /model", async () => {
+  test("/scoped-models completes beside /model without a separate defaults command", async () => {
     const autocomplete = provider(vi.fn(), () => freshDefault);
     const scoped = await autocomplete.getSuggestions(["/scoped-m"], 0, 9, { signal });
     expect(scoped?.items).toEqual([
@@ -124,16 +124,10 @@ describe("model scope commands", () => {
     ]);
 
     const defaults = await autocomplete.getSuggestions(["/model-d"], 0, 8, { signal });
-    expect(defaults?.items).toEqual([
-      {
-        value: "model-defaults",
-        label: "model-defaults",
-        description: "choose role defaults",
-      },
-    ]);
+    expect(defaults?.items ?? []).toEqual([]);
   });
 
-  test("/model names the current model, not the old defaults command", async () => {
+  test("/model offers both the current model and role defaults", async () => {
     const suggestions = await provider(vi.fn(), () => freshDefault).getSuggestions(
       ["/model"],
       0,
@@ -143,7 +137,7 @@ describe("model scope commands", () => {
     expect(suggestions?.items).toContainEqual({
       value: "model",
       label: "model",
-      description: "choose the current model",
+      description: "choose a model or role default",
     });
   });
 });

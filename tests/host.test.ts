@@ -358,7 +358,7 @@ describe("host", () => {
       readonly roles: unknown;
     };
     await expect(local.run(cwd, "say hello")).rejects.toThrow(
-      "no model for role root: set one with /model-defaults",
+      "no model for role root: set one with /model",
     );
 
     // An explicit available model starts on it without consulting or saving the root role.

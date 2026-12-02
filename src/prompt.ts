@@ -29,17 +29,12 @@ export function provider(
       {
         value: "model",
         label: "model",
-        description: "choose the current model",
+        description: "choose a model or role default",
       },
       {
         value: "scoped-models",
         label: "scoped-models",
         description: "edit role shortlists",
-      },
-      {
-        value: "model-defaults",
-        label: "model-defaults",
-        description: "choose role defaults",
       },
       {
         value: "thinking",
