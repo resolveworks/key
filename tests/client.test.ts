@@ -20,7 +20,7 @@ import type { Summary } from "../src/host.ts";
 import { type ModelInfo, modelKey, nextInScope, type RoleModels } from "../src/models.ts";
 import { style } from "../src/theme.ts";
 import type { ThinkingDefaults } from "../src/thinking.ts";
-import type { TranscriptSnapshotV1 } from "../src/transcript-wire.ts";
+import type { TranscriptDelta, TranscriptSnapshot } from "../src/transcript-wire.ts";
 
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
@@ -99,10 +99,14 @@ type Logged = {
   readonly body: string;
 };
 
-type WireEntry = TranscriptSnapshotV1["view"]["entries"][number];
+type WireEntry = TranscriptSnapshot["view"]["entries"][number];
 
-const send = (stream: SSEStreamingApi, event: string | undefined, payload: unknown) =>
-  stream.writeSSE({ event, data: JSON.stringify(payload) });
+const send = (
+  stream: SSEStreamingApi,
+  ...[event, payload]:
+    | [event: "snapshot" | undefined, payload: TranscriptSnapshot]
+    | [event: "delta", payload: TranscriptDelta]
+) => stream.writeSSE({ event, data: JSON.stringify(payload) });
 
 /** The client's host, faked at the HTTP surface: the model domain it reads and the endpoints it
  * writes, plus one summary and one transcript to open. */
@@ -174,7 +178,7 @@ class Fixture {
     for (const listener of this.#watchers.get(id) ?? []) listener();
   }
 
-  snapshot(id = 1): TranscriptSnapshotV1 {
+  snapshot(id = 1): TranscriptSnapshot {
     const conversation = this.conversation(id);
     return {
       view: {
@@ -296,10 +300,10 @@ class Fixture {
               first = false;
               await send(stream, "snapshot", frame);
             } else {
-              await send(stream, "patch", [
-                { op: "replace", path: "/view/docs/pi.agent", value: frame.view.docs["pi.agent"] },
-                { op: "replace", path: "/stats", value: frame.stats },
-              ]);
+              await send(stream, "delta", {
+                ops: [["s", ["docs", "pi.agent"], { ...frame.view.docs["pi.agent"] }]],
+                stats: frame.stats,
+              });
             }
           }
           await stream.sleep(20);
@@ -781,19 +785,19 @@ describe("transcript streaming", () => {
     rmSync(project, { recursive: true, force: true });
   });
 
-  const userEntry = (id: number, content: string): WireEntry => ({
-    id,
-    conversationId: 1,
-    kind: "pi.user",
-    model: [{ role: "user", content }],
-  });
+  const userEntry = (id: number, content: string) => {
+    return {
+      id,
+      conversationId: 1,
+      kind: "pi.user",
+      model: [{ role: "user", content }],
+    } satisfies WireEntry;
+  };
 
-  test("opts in and renders live, footer, and settled changes together", async () => {
+  test("watches without a query and renders live, footer, and settled changes together", async () => {
     const [stream] = connections;
     const frame = fixture.snapshot();
-    expect(fixture.requestsTo("GET", "/api/conversations/1")[0].search).toBe(
-      "?stream=json-patch-v1",
-    );
+    expect(fixture.requestsTo("GET", "/api/conversations/1")[0].search).toBe("");
     frame.stats.branch = "stream-branch";
     frame.view.entries = [userEntry(10, "Original question")];
     frame.view.docs["pi.live"] = {
@@ -803,15 +807,11 @@ describe("transcript streaming", () => {
     await until(() => client.screen().includes("Opening draft"), "the live draft");
     expect(client.screen()).toContain("stream-branch");
 
-    await send(stream, "patch", [
-      {
-        op: "replace",
-        path: "/view/docs/pi.live/generation/message/content/0/text",
-        value: "Updated draft",
-      },
-      { op: "replace", path: "/contextTokens", value: 1280 },
-    ]);
-    await until(() => client.screen().includes("Updated draft"), "the patched draft");
+    await send(stream, "delta", {
+      ops: [["a", ["docs", "pi.live", "generation", "message", "content", 0, "text"], " extended"]],
+      contextTokens: 1280,
+    });
+    await until(() => client.screen().includes("Opening draft extended"), "the extended draft");
     expect(client.screen()).toContain("1.0%/128k");
     expect(client.screen()).toContain("stream-branch");
 
@@ -822,7 +822,7 @@ describe("transcript streaming", () => {
       request();
     });
     const spend = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    const settled: WireEntry = {
+    const settled = {
       id: 11,
       conversationId: 1,
       kind: "pi.assistant",
@@ -834,24 +834,26 @@ describe("transcript streaming", () => {
           stopReason: "stop",
         },
       ],
-    };
-    await send(stream, "patch", [
-      { op: "replace", path: "/view/entries", value: [...frame.view.entries, settled] },
-      { op: "remove", path: "/view/docs/pi.live/generation" },
-      { op: "replace", path: "/stats", value: { contextWindow: 64000 } },
-    ]);
+    } satisfies WireEntry;
+    await send(stream, "delta", {
+      ops: [
+        ["p", ["entries"], 1, 0, [settled]],
+        ["d", ["docs", "pi.live", "generation"]],
+      ],
+      stats: { contextWindow: 64000 },
+    });
     await until(() => client.screen().includes("Final stream answer"), "the settled answer");
     const withAnswer = rendered.filter((screen) => screen.includes("Final stream answer"));
     expect(withAnswer.length).toBeGreaterThan(0);
     for (const screen of withAnswer) {
       expect(screen.match(/Final stream answer/g)).toHaveLength(1);
-      expect(screen).not.toContain("Updated draft");
+      expect(screen).not.toContain("Opening draft");
       expect(screen).not.toContain("stream-branch");
       expect(screen).toContain("2.0%/64k");
     }
   });
 
-  test("a reconnect snapshot keeps known history and pages the gap before queued patches", async () => {
+  test("a reconnect snapshot keeps known history and pages the gap before queued deltas", async () => {
     const [first] = connections;
     const frame = fixture.snapshot();
     frame.view.entries = [userEntry(10, "Known history")];
@@ -867,9 +869,9 @@ describe("transcript streaming", () => {
     snapshot.view.before = 14;
     snapshot.view.entries = [userEntry(15, "Reconnect window")];
     await send(second, "snapshot", snapshot);
-    await send(second, "patch", [
-      { op: "add", path: "/view/entries/-", value: userEntry(16, "Queued revision") },
-    ]);
+    await send(second, "delta", {
+      ops: [["p", ["entries"], 1, 0, [userEntry(16, "Queued revision")]]],
+    });
     try {
       await until(() => client.screen().includes("loading missed entries"), "the history gap");
       expect(client.screen()).toContain("Known history");
@@ -923,22 +925,24 @@ describe("transcript streaming", () => {
     const [stream] = connections;
     await send(stream, "snapshot", fixture.snapshot());
     await until(() => client.screen().includes("empty transcript"), "the baseline");
-    const failed = [
-      { op: "replace", path: "/view/docs/pi.agent/model/modelId", value: "partial-model" },
-      { op: "remove", path: "/view/absent" },
-    ];
-    const later = [{ op: "replace", path: "/contextTokens", value: 1280 }];
+    const failed: TranscriptDelta = {
+      ops: [
+        ["s", ["docs", "pi.agent", "model", "modelId"], "partial-model"],
+        ["a", ["docs", "absent"], "missing target"],
+      ],
+    };
+    const later: TranscriptDelta = { ops: [], contextTokens: 1280 };
     await stream.write(
-      `event: patch\ndata: ${JSON.stringify(failed)}\n\nevent: patch\ndata: ${JSON.stringify(later)}\n\n`,
+      `event: delta\ndata: ${JSON.stringify(failed)}\n\nevent: delta\ndata: ${JSON.stringify(later)}\n\n`,
     );
-    await until(() => client.screen().includes("transcript patch failed"), "the patch failure");
+    await until(() => client.screen().includes("transcript delta failed:"), "the delta failure");
     await until(() => stream.aborted, "the failed watch closing");
     expect(client.screen()).not.toContain("partial-model");
     expect(client.screen()).toContain("0.0%/128k");
     expect(modelShown(client.screen(), "flash")).toBe(true);
   });
 
-  test("a patch before the reconnect's snapshot is a stream failure", async () => {
+  test("a delta before the reconnect's snapshot is a stream failure", async () => {
     const [first] = connections;
     await send(first, "snapshot", fixture.snapshot());
     await until(() => client.screen().includes("empty transcript"), "the baseline");
@@ -946,23 +950,19 @@ describe("transcript streaming", () => {
     await until(() => connections.length === 2, "the reconnect");
 
     const [, second] = connections;
-    await send(second, "patch", [{ op: "replace", path: "/contextTokens", value: 1280 }]);
+    await send(second, "delta", { ops: [], contextTokens: 1280 });
     await until(
-      () => client.screen().includes("received before a snapshot"),
+      () => /transcript delta failed:.*received before a snapshot/.test(client.screen()),
       "the missing baseline error",
     );
     expect(client.screen()).toContain("0.0%/128k");
     await until(() => second.aborted, "the failed watch closing");
   });
 
-  test("an old host's unnamed stream is unsupported", async () => {
+  test("an unnamed message does not establish a transcript", async () => {
     const [stream] = connections;
     await send(stream, undefined, fixture.snapshot());
-    await until(
-      () => client.screen().includes("unsupported transcript stream"),
-      "the upgrade notice",
-    );
-    expect(client.screen()).toContain("update the host");
+    await until(() => /transcript \S+ failed:/.test(client.screen()), "the unnamed event failure");
     expect(client.screen()).not.toContain("empty transcript");
     await until(() => stream.aborted, "the unsupported watch closing");
   });

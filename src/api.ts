@@ -1,5 +1,6 @@
 // hono routes over the host: schema-checked bodies, SSE for the two streams.
 
+import { isBase, type Op } from "@earendil-works/chord/delta";
 import type { AgentState, ConversationView, EntryId } from "@earendil-works/pi-durable";
 import {
   arr,
@@ -15,11 +16,11 @@ import {
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { validator } from "hono/validator";
+import type { Stats } from "./footer.ts";
 import type { Host, Summary } from "./host.ts";
 import { ROLES } from "./models.ts";
 import { THINKING_LEVELS } from "./thinking.ts";
-import { transcriptPatch } from "./transcript-patch.ts";
-import type { TranscriptSnapshotV1 } from "./transcript-wire.ts";
+import type { TranscriptDelta } from "./transcript-wire.ts";
 
 /** A prompt: at least one character that is not whitespace. */
 const Prompt = str({ pattern: "\\S" });
@@ -83,7 +84,7 @@ const EntriesQuery = compile(
 const index = `key host
 
   GET  /api/conversations              transcripts, then changes (SSE)
-  GET  /api/conversations/:id          one transcript window, then changes (SSE; ?stream=json-patch-v1 for snapshot and patch events)
+  GET  /api/conversations/:id          one transcript window, then Chord deltas (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
   POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
   POST /api/cwd                        {path, cwd?} → {cwd}: resolve a real directory on the host
@@ -147,9 +148,6 @@ export function api(host: Host) {
       )
       .get("/api/conversations/:id", async (c) => {
         const id = Number(c.req.param("id"));
-        const format = c.req.query("stream");
-        if (format !== undefined && format !== "json-patch-v1")
-          return c.text(`unsupported transcript stream format: ${format}`, 400);
         const watch = await host.watch(id);
         if (watch === undefined) return c.text("no such conversation", 404);
         return streamSSE(c, async (stream) => {
@@ -158,40 +156,42 @@ export function api(host: Host) {
           const closed = watch.closed.then(() => {
             ended = true;
           });
-          let statsFor: string | undefined;
-          let sent: (Omit<TranscriptSnapshotV1, "view"> & { view: ConversationView }) | undefined;
-          const send = async (view: ConversationView, reset: boolean) => {
-            const previous = format !== undefined && reset ? undefined : sent;
+          let sent: { key: string; stats: Stats; contextTokens: number } | undefined;
+          const send = async (view: ConversationView, ops?: readonly Op[]) => {
+            const snapshot = ops === undefined || isBase(ops);
             const agent = view.docs["pi.agent"] as AgentState | undefined;
             const key = JSON.stringify([agent?.cwd, agent?.model]);
-            const refresh = previous === undefined || key !== statsFor;
-            const stats = refresh ? await host.stats(view) : previous.stats;
+            const cached = snapshot || sent?.key !== key ? undefined : sent.stats;
+            const stats = cached ?? (await host.stats(view));
             if (ended) return;
             const contextTokens = await host.contextTokens(id);
             if (ended) return;
-            const frame = { view, stats, contextTokens };
-            if (format === undefined) {
+            if (snapshot) {
               await stream.writeSSE({
-                data: JSON.stringify({ view, stats: refresh ? stats : undefined, contextTokens }),
+                event: "snapshot",
+                data: JSON.stringify({ view, stats, contextTokens }),
               });
-            } else if (previous === undefined) {
-              await stream.writeSSE({ event: "snapshot", data: JSON.stringify(frame) });
             } else {
-              const ops = transcriptPatch(previous.view, view);
-              if (refresh) ops.push({ op: "replace", path: "/stats", value: stats });
-              if (contextTokens !== previous.contextTokens)
-                ops.push({ op: "replace", path: "/contextTokens", value: contextTokens });
-              if (ops.length === 0) return;
-              await stream.writeSSE({ event: "patch", data: JSON.stringify(ops) });
+              const delta: TranscriptDelta = {
+                ops,
+                stats: cached === undefined ? stats : undefined,
+                contextTokens: contextTokens === sent?.contextTokens ? undefined : contextTokens,
+              };
+              if (
+                ops.length === 0 &&
+                delta.stats === undefined &&
+                delta.contextTokens === undefined
+              )
+                return;
+              await stream.writeSSE({ event: "delta", data: JSON.stringify(delta) });
             }
-            statsFor = key;
-            sent = frame;
+            sent = { key, stats, contextTokens };
           };
           try {
-            await Promise.race([send(watch.value, true), closed]);
+            await Promise.race([send(watch.value), closed]);
             if (ended || stream.aborted) return;
             watch.start(async (call) => {
-              if (call.kind === "value") await send(call.value, call.ops[0]?.[0] === "r");
+              if (call.kind === "value") await send(call.value, call.ops);
             });
             await closed;
           } finally {

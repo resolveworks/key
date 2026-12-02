@@ -1,3 +1,4 @@
+import type { Op } from "@earendil-works/chord/delta";
 import {
   unknown as anyJson,
   arr,
@@ -8,6 +9,7 @@ import {
   num,
   obj,
   opt,
+  type Schema,
   type Static,
   str,
   union,
@@ -115,25 +117,37 @@ const Docs = obj(
   open,
 );
 
-/** The entire replica on `?stream=json-patch-v1`, including fields the UI does not read. */
-export const TranscriptSnapshotV1 = {
+const viewFields = {
+  conversation: obj({ id: int() }, open),
+  before: opt(int()),
+};
+const Stats = obj({ contextWindow: num(), branch: opt(str()) }, open);
+
+/** Check the reconstructed view without walking its entries and documents each tick. */
+export const TranscriptViewEnvelope = obj(
+  { ...viewFields, entries: { type: "array" }, docs: obj({}, open) },
+  open,
+);
+
+/** The entire replica on the transcript stream, including fields the UI does not read. */
+export const TranscriptSnapshot = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   ...obj(
     {
-      view: obj(
-        {
-          conversation: obj({ id: int() }, open),
-          entries: arr(Entry),
-          before: opt(int()),
-          docs: Docs,
-        },
-        open,
-      ),
-      stats: obj({ contextWindow: num(), branch: opt(str()) }, open),
+      view: obj({ ...viewFields, entries: arr(Entry), docs: Docs }, open),
+      stats: Stats,
       contextTokens: num(),
     },
     open,
   ),
 };
 
-export type TranscriptSnapshotV1 = Static<typeof TranscriptSnapshotV1>;
+export type TranscriptSnapshot = Static<typeof TranscriptSnapshot>;
+
+// Chord checks the tuples as it applies them; the envelope only checks for the array.
+export const TranscriptDelta = obj({
+  ops: { type: "array" } as Schema<readonly Op[]>,
+  stats: opt(Stats),
+  contextTokens: opt(num()),
+});
+export type TranscriptDelta = Static<typeof TranscriptDelta>;

@@ -58,7 +58,7 @@ import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
-import type { TranscriptSnapshotV1 } from "./transcript-wire.ts";
+import type { TranscriptSnapshot } from "./transcript-wire.ts";
 import { forkable, forkPoint, treePicker } from "./tree.ts";
 
 const RECONNECT_MS = 250;
@@ -1078,13 +1078,12 @@ async function loadMissing(
 
 function followTranscript(
   url: URL,
-  onFrame: (frame: TranscriptSnapshotV1) => void,
+  onFrame: (frame: TranscriptSnapshot) => void,
   onFailure: (error: unknown) => void,
 ): () => void {
-  url.searchParams.set("stream", "json-patch-v1");
   return followSource(url, (source, stop) => {
     const replica = new TranscriptReplica();
-    for (const event of ["snapshot", "patch", "message"]) {
+    for (const event of ["snapshot", "delta", "message"]) {
       source.addEventListener(event, (message) => {
         if (source.readyState === source.CLOSED) return;
         try {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { applyImmutable } from "@earendil-works/chord/delta";
 import type { FauxProviderHandle } from "@earendil-works/pi-ai";
 import {
   type ConversationId,
@@ -11,20 +12,31 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { compile } from "@earendil-works/pi-schema";
-import jsonPatch, { type Operation } from "fast-json-patch";
 import { expect, vi } from "vitest";
 import type { Host } from "../src/host.ts";
-import { TranscriptSnapshotV1 } from "../src/transcript-wire.ts";
+import { type TranscriptDelta, TranscriptSnapshot } from "../src/transcript-wire.ts";
 import { hostSetup, openHost } from "./harness.ts";
-
-export const patchQuery = "?stream=json-patch-v1";
 
 export function present<T>(value: T | null | undefined): T {
   assert(value !== undefined && value !== null, "expected a value");
   return value;
 }
 
-export type SseEvent = { event?: string; data: string };
+type SseEvent = { event?: string; data: string };
+
+async function until<T>(
+  next: (timeoutMs: number) => Promise<T | undefined>,
+  accept: (frame: T) => boolean,
+  timeoutMs: number,
+): Promise<T> {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const frame = await next(Math.max(0, deadline - performance.now()));
+    if (frame === undefined) throw new Error("the stream ended before a frame matched");
+    if (accept(frame)) return frame;
+    if (performance.now() >= deadline) throw new Error("no frame matched before the timeout");
+  }
+}
 
 export class Frames {
   #reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -64,15 +76,15 @@ export class Frames {
     }
   }
 
-  async until<T>(accept: (frame: T) => boolean, timeoutMs = 2000): Promise<T> {
-    const deadline = performance.now() + timeoutMs;
-    for (;;) {
-      const frame = await this.next(Math.max(0, deadline - performance.now()));
-      if (frame === undefined) throw new Error("the stream ended before a frame matched");
-      const parsed = JSON.parse(frame.data) as T;
-      if (accept(parsed)) return parsed;
-      if (performance.now() >= deadline) throw new Error("no frame matched before the timeout");
-    }
+  until<T>(accept: (frame: T) => boolean, timeoutMs = 2000): Promise<T> {
+    return until(
+      async (remaining) => {
+        const frame = await this.next(remaining);
+        return frame === undefined ? undefined : (JSON.parse(frame.data) as T);
+      },
+      accept,
+      timeoutMs,
+    );
   }
 
   close(): Promise<void> {
@@ -80,32 +92,68 @@ export class Frames {
   }
 }
 
-const contract = compile(TranscriptSnapshotV1);
-type Capture = SseEvent & { expected: object };
+export async function transcriptFrames(app: Host["app"], id: number): Promise<Frames> {
+  const response = await app.request(`/api/conversations/${id}`);
+  expect(response.headers.get("content-type")).toBe("text/event-stream");
+  return new Frames(present(response.body));
+}
 
-/** Validate every intermediate replica, against Durable's full value rather than the patch that made it. */
-export class CaptureStream {
-  #wire: unknown;
-  readonly events: Capture[] = [];
-  readonly frames: Frames;
+const contract = compile(TranscriptSnapshot);
+type TranscriptEvent = { event: "snapshot" | "delta"; data: string };
+type Revision = { frame: TranscriptEvent; snapshot: TranscriptSnapshot };
+
+/** Reconstruct the host's wire independently of the terminal reader. */
+export class TranscriptStream {
+  #frames: Frames;
+  #snapshot?: TranscriptSnapshot;
 
   constructor(frames: Frames) {
-    this.frames = frames;
+    this.#frames = frames;
   }
 
-  async read(event: "snapshot" | "patch", expected: object): Promise<Capture> {
-    const frame = await this.frames.next();
-    if (frame === undefined) throw new Error("the transcript ended");
-    expect(frame.event).toBe(event);
-    const data: unknown = JSON.parse(frame.data);
-    if (event === "snapshot") this.#wire = data;
-    else {
-      expect(data).not.toEqual([]);
-      this.#wire = jsonPatch.applyPatch(this.#wire, data as Operation[], true).newDocument;
+  async next(timeoutMs?: number): Promise<Revision | undefined> {
+    const frame = await this.#frames.next(timeoutMs);
+    if (frame === undefined) return;
+    const { event, data } = frame;
+    if (event === "snapshot") {
+      this.#snapshot = JSON.parse(data) as TranscriptSnapshot;
+    } else if (event === "delta") {
+      const previous = present(this.#snapshot);
+      const {
+        ops,
+        stats = previous.stats,
+        contextTokens = previous.contextTokens,
+      } = JSON.parse(data) as TranscriptDelta;
+      expect(Array.isArray(ops)).toBe(true);
+      expect(ops.some(([op]) => op === "r")).toBe(false);
+      this.#snapshot = { view: applyImmutable(previous.view, ops), stats, contextTokens };
+    } else {
+      throw new Error(`unexpected transcript event: ${event}`);
     }
-    expect(contract.errors(this.#wire)).toEqual([]);
+    expect(contract.errors(this.#snapshot)).toEqual([]);
+    return { frame: { event, data }, snapshot: this.#snapshot };
+  }
+
+  until(accept: (snapshot: TranscriptSnapshot) => boolean, timeoutMs = 2000) {
+    return until(async (remaining) => (await this.next(remaining))?.snapshot, accept, timeoutMs);
+  }
+
+  close(): Promise<void> {
+    return this.#frames.close();
+  }
+}
+
+type Capture = TranscriptEvent & { expected: object };
+
+/** Compare every intermediate replica against Durable's full value. */
+export class CaptureStream extends TranscriptStream {
+  readonly events: Capture[] = [];
+
+  async read(event: TranscriptEvent["event"], expected: object): Promise<Capture> {
+    const { frame, snapshot } = present(await this.next());
+    expect(frame.event).toBe(event);
     const captured = { ...frame, expected: JSON.parse(JSON.stringify(expected)) as object };
-    expect(this.#wire).toEqual(captured.expected);
+    expect(snapshot).toEqual(captured.expected);
     this.events.push(captured);
     return captured;
   }
@@ -120,23 +168,12 @@ export async function fixtures(scenarios: Record<string, Capture[]>): Promise<vo
     const saved = JSON.parse(readFileSync(fixtureFile, "utf8")) as typeof scenarios;
     expect(Object.keys(saved)).toEqual(Object.keys(scenarios));
     // The operation sequence is not contractual. Exercise the saved wire independently of today's.
+    const state = ({ event, expected }: Capture) => ({ event, expected });
     for (const [name, events] of Object.entries(saved)) {
-      const replay = events
-        .map(
-          ({ event, data }) => `${event === undefined ? "" : `event: ${event}\n`}data: ${data}\n\n`,
-        )
-        .join("");
-      const frames = new Frames(present(new Response(replay).body));
-      const capture = new CaptureStream(frames);
-      expect(events.map(({ expected }) => expected)).toEqual(
-        scenarios[name].map(({ expected }) => expected),
-      );
-      for (const [index, saved] of events.entries()) {
-        const event = scenarios[name][index].event;
-        if (event !== "snapshot" && event !== "patch")
-          throw new Error("expected a transcript event");
-        await capture.read(event, saved.expected);
-      }
+      const replay = events.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`).join("");
+      const capture = new CaptureStream(new Frames(present(new Response(replay).body)));
+      expect(events.map(state)).toEqual(scenarios[name].map(state));
+      for (const { event, expected } of events) await capture.read(event, expected);
     }
   }
 }
@@ -164,11 +201,7 @@ export async function transcriptHost(faux: FauxProviderHandle) {
       (await tx.doc(ProviderDoc, id)).sessionId = `fixture-${id}`;
       return id;
     });
-  const frames = async (id: ConversationId, format = patchQuery) => {
-    const response = await host.app.request(`/api/conversations/${id}${format}`);
-    expect(response.headers.get("content-type")).toBe("text/event-stream");
-    return new Frames(present(response.body));
-  };
+  const frames = (id: ConversationId) => transcriptFrames(host.app, id);
   const observe = async (id: ConversationId) => {
     let latest: ConversationView | undefined;
     const observation = await harness.observeConversation(

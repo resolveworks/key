@@ -53,11 +53,28 @@ ways into that host, not owners of the work themselves. The terminal is the
 client I use now; the same architecture leaves room for mobile and automated
 clients, including clients that propose new work.
 
-`GET /api/conversations/:id?stream=json-patch-v1` sends a named SSE `snapshot`, then ordered
-RFC 6902 `patch` batches. A reconnect always starts with a new snapshot; a slow reader may also
-receive a replacement snapshot. The [v1 schema](src/transcript-wire.ts) defines the document,
-and the [host captures](tests/fixtures/transcript-v1/) show how to replay it. Omit `stream` for
-legacy data-only snapshots. Upgrade the host before upgrading the terminal client.
+`GET /api/conversations/:id` streams a bounded transcript window as named SSE events:
+
+- `snapshot`: `{ view, stats, contextTokens }`. Replaces the replica. Every connection starts
+  with one; a slow reader can receive another if Durable's backlog overflows.
+- `delta`: `{ ops, stats?, contextTokens? }`. Apply all view operations in order before publishing
+  the frame. Omitted metadata is unchanged; present `stats` replaces it wholesale.
+
+The operations are plain Chord tuples with inline paths relative to `view`. Path segments are
+literal object keys or numeric array indices. There are no path IDs or abbreviated tuples.
+
+| Tuple                              | Effect                                                        |
+| ---------------------------------- | ------------------------------------------------------------- |
+| `["s", path, value]`               | Set a value                                                   |
+| `["d", path]`                      | Delete a member or remove an array item                       |
+| `["a", path, text]`                | Append text to a string                                       |
+| `["t", path, count]`               | Drop `count` UTF-16 code units from the start of a string     |
+| `["p", path, index, count, items]` | Splice an array: remove `count` and insert `items` at `index` |
+| `["m", path, permutation]`         | Reorder an array: new item `i` is old item `permutation[i]`   |
+
+A delta applies only to its connection's replica. There is no SSE replay; reconnect for a fresh
+snapshot and use `/api/conversations/:id/entries` for missing settled history. See the
+[wire schema](src/transcript-wire.ts) and [host captures](tests/fixtures/transcript-v1/).
 
 The implementation will keep changing. The direction is a harness that remains
 mine to optimize and direct.
