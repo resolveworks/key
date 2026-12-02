@@ -35,6 +35,11 @@ type Draft = {
   default?: ModelRef;
 };
 
+type TargetState = ScopeTarget & {
+  draft: Draft;
+  saved: Draft;
+};
+
 type Row = {
   readonly ref: ModelRef;
   readonly model: ModelInfo | undefined;
@@ -71,10 +76,8 @@ export class ScopePicker extends Container implements Focusable {
 
   #tui: TUI;
   #models: readonly ModelInfo[];
-  #targets: readonly ScopeTarget[];
+  #states: readonly TargetState[];
   #index: number;
-  #drafts = new Map<ScopeTargetId, Draft>();
-  #saved = new Map<ScopeTargetId, Draft>();
   #onSave: (target: ScopeTargetId, selection: ScopeSelection) => void;
   #onCancel: () => void;
   #header = new Text("", 0, 0);
@@ -102,14 +105,14 @@ export class ScopePicker extends Container implements Focusable {
     if (index < 0) throw new Error(`no scope target ${initial}`);
     this.#tui = tui;
     this.#models = models;
-    this.#targets = targets;
+    this.#states = targets.map((target) => ({
+      ...target,
+      draft: clone(target),
+      saved: clone(target),
+    }));
     this.#index = index;
     this.#onSave = onSave;
     this.#onCancel = onCancel;
-    for (const target of targets) {
-      this.#drafts.set(target.id, clone(target));
-      this.#saved.set(target.id, clone(target));
-    }
     this.addChild(new Spacer(1));
     this.addChild(this.#header);
     this.addChild(this.#search);
@@ -128,12 +131,12 @@ export class ScopePicker extends Container implements Focusable {
     this.#search.focused = value;
   }
 
-  /** Reflect a selection the host accepted, including one it normalized. */
+  /** Reflect a save the host accepted. */
   setSaved(target: ScopeTargetId, selection: ScopeSelection): void {
-    this.#targetFor(target);
-    const draft = clone(selection);
-    this.#drafts.set(target, draft);
-    this.#saved.set(target, clone(draft));
+    const state = this.#states.find((candidate) => candidate.id === target);
+    if (state === undefined) throw new Error(`no scope target ${target}`);
+    state.draft = clone(selection);
+    state.saved = clone(state.draft);
     this.#refresh();
   }
 
@@ -168,7 +171,7 @@ export class ScopePicker extends Container implements Focusable {
       return;
     }
     if (kb.matches(data, "tui.input.tab")) {
-      this.#index = (this.#index + 1) % this.#targets.length;
+      this.#index = (this.#index + 1) % this.#states.length;
       this.#refresh();
       return;
     }
@@ -190,50 +193,19 @@ export class ScopePicker extends Container implements Focusable {
     this.#refresh();
   }
 
-  #targetFor(id: ScopeTargetId): ScopeTarget {
-    const target = this.#targets.find((candidate) => candidate.id === id);
-    if (target === undefined) throw new Error(`no scope target ${id}`);
-    return target;
-  }
-
-  get #target(): ScopeTarget {
-    const target = this.#targets[this.#index];
-    if (target === undefined) throw new Error("no scope target");
-    return target;
-  }
-
-  get #draft(): Draft {
-    return this.#draftFor(this.#target.id);
-  }
-
-  #draftFor(id: ScopeTargetId): Draft {
-    const draft = this.#drafts.get(id);
-    if (draft === undefined) throw new Error(`no scope target ${id}`);
-    return draft;
-  }
-
-  #savedFor(id: ScopeTargetId): Draft {
-    const saved = this.#saved.get(id);
-    if (saved === undefined) throw new Error(`no scope target ${id}`);
-    return saved;
-  }
-
-  #selection(draft: Draft): ScopeSelection {
-    return {
-      scope: draft.scope.map((ref) => ({ ...ref })),
-      ...(draft.default === undefined ? {} : { default: { ...draft.default } }),
-    };
+  get #state(): TargetState {
+    return this.#states[this.#index];
   }
 
   #save(): void {
-    this.#onSave(this.#target.id, this.#selection(this.#draft));
+    this.#onSave(this.#state.id, clone(this.#state.draft));
   }
 
   #selectDefault(): void {
-    if (this.#target.id === "current") return;
+    if (this.#state.id === "current") return;
     const row = this.#selectedRow();
     if (row === undefined) return;
-    const draft = this.#draft;
+    const draft = this.#state.draft;
     draft.default = { ...row.ref };
     const key = modelKey(row.ref);
     if (!draft.scope.some((ref) => modelKey(ref) === key)) draft.scope.push({ ...row.ref });
@@ -243,7 +215,7 @@ export class ScopePicker extends Container implements Focusable {
   #toggleMember(): void {
     const row = this.#selectedRow();
     if (row === undefined) return;
-    const draft = this.#draft;
+    const draft = this.#state.draft;
     const key = modelKey(row.ref);
     const index = draft.scope.findIndex((ref) => modelKey(ref) === key);
     if (index < 0) draft.scope.push({ ...row.ref });
@@ -256,7 +228,7 @@ export class ScopePicker extends Container implements Focusable {
     if (row?.model === undefined) return;
     const provider = row.model.provider;
     const providerModels = this.#models.filter((model) => model.provider === provider);
-    const draft = this.#draft;
+    const draft = this.#state.draft;
     const present = new Set(draft.scope.map(modelKey));
     const keys = providerModels.map((model) => modelKey(refOf(model)));
     if (keys.every((key) => present.has(key))) {
@@ -275,7 +247,7 @@ export class ScopePicker extends Container implements Focusable {
   }
 
   #enableAll(): void {
-    const draft = this.#draft;
+    const draft = this.#state.draft;
     const present = new Set(draft.scope.map(modelKey));
     for (const model of this.#models) {
       const ref = refOf(model);
@@ -288,14 +260,14 @@ export class ScopePicker extends Container implements Focusable {
   }
 
   #clear(): void {
-    this.#draft.scope = [];
+    this.#state.draft.scope = [];
     this.#refresh();
   }
 
   #move(delta: -1 | 1): void {
     const row = this.#selectedRow();
     if (row === undefined) return;
-    const draft = this.#draft;
+    const draft = this.#state.draft;
     const key = modelKey(row.ref);
     const index = draft.scope.findIndex((ref) => modelKey(ref) === key);
     if (index < 0) return;
@@ -311,7 +283,7 @@ export class ScopePicker extends Container implements Focusable {
     return key === undefined ? undefined : this.#rows.find((row) => modelKey(row.ref) === key);
   }
 
-  #rowsFor(draft: Draft, target: ScopeTarget): readonly Row[] {
+  #rowsFor(state: TargetState): readonly Row[] {
     const rows: Row[] = [];
     const seen = new Set<string>();
     const byKey = new Map(this.#models.map((model) => [modelKey(refOf(model)), model] as const));
@@ -321,46 +293,48 @@ export class ScopePicker extends Container implements Focusable {
       seen.add(key);
       rows.push({ ref: { ...ref }, model: byKey.get(key) });
     };
-    for (const ref of draft.scope) push(ref);
+    for (const ref of state.draft.scope) push(ref);
     for (const model of this.#models) push(refOf(model));
-    if (target.current !== undefined) push(target.current);
-    if (draft.default !== undefined) push(draft.default);
+    if (state.current !== undefined) push(state.current);
+    if (state.draft.default !== undefined) push(state.draft.default);
     return rows;
   }
 
-  #rowLabel(row: Row, draft: Draft, target: ScopeTarget): string {
+  #rowLabel(row: Row, state: TargetState): string {
     const key = modelKey(row.ref);
     const marks = [
-      draft.default !== undefined && modelKey(draft.default) === key ? "default" : undefined,
-      target.current !== undefined && modelKey(target.current) === key ? "current" : undefined,
+      state.draft.default !== undefined && modelKey(state.draft.default) === key
+        ? "default"
+        : undefined,
+      state.current !== undefined && modelKey(state.current) === key ? "current" : undefined,
       row.model === undefined ? "unavailable" : undefined,
     ].filter((mark) => mark !== undefined);
-    const member = draft.scope.some((ref) => modelKey(ref) === key) ? "[x]" : "[ ]";
+    const member = state.draft.scope.some((ref) => modelKey(ref) === key) ? "[x]" : "[ ]";
     const label = row.model === undefined ? modelName(row.ref) : modelLabel(row.model);
     return `${member} ${label}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}`;
   }
 
-  #headerText(target: ScopeTarget, draft: Draft): string {
-    const tabs = this.#targets
+  #headerText(state: TargetState): string {
+    const tabs = this.#states
       .map((candidate) =>
-        candidate.id === target.id
+        candidate.id === state.id
           ? style.accent(`[${candidate.label}]`)
           : style.muted(candidate.label),
       )
       .join("  ");
     const detail =
-      target.id === "current"
-        ? `current ${target.current === undefined ? "(none)" : modelName(target.current)}`
-        : `default ${draft.default === undefined ? "(unset)" : modelName(draft.default)}`;
-    const dirty = sameSelection(draft, this.#savedFor(target.id)) ? "" : " · unsaved";
-    return `${style.muted("scope")}  ${tabs}  ${style.muted("·")}  ${style.accent(detail)}  ${style.muted(`${draft.scope.length} scoped${dirty}`)}`;
+      state.id === "current"
+        ? `current ${state.current === undefined ? "(none)" : modelName(state.current)}`
+        : `default ${state.draft.default === undefined ? "(unset)" : modelName(state.draft.default)}`;
+    const dirty = sameSelection(state.draft, state.saved) ? "" : " · unsaved";
+    return `${style.muted("scope")}  ${tabs}  ${style.muted("·")}  ${style.accent(detail)}  ${style.muted(`${state.draft.scope.length} scoped${dirty}`)}`;
   }
 
-  #hintText(target: ScopeTarget): string {
+  #hintText(state: TargetState): string {
     const keys = [
       "tab target",
       "enter toggle",
-      target.id === "current" ? undefined : "ctrl+d default",
+      state.id === "current" ? undefined : "ctrl+d default",
       "ctrl+p provider",
       "ctrl+a all",
       "ctrl+x clear",
@@ -372,16 +346,15 @@ export class ScopePicker extends Container implements Focusable {
   }
 
   #refresh(): void {
-    const target = this.#target;
-    const draft = this.#draft;
-    const rows = this.#rowsFor(draft, target);
+    const state = this.#state;
+    const rows = this.#rowsFor(state);
     this.#rows = rows;
     const query = this.#search.getValue().trim();
     const filtered = query === "" ? rows : fuzzyFilter([...rows], query, (row) => searchText(row));
     const list = new SelectList(
       filtered.map((row) => ({
         value: modelKey(row.ref),
-        label: this.#rowLabel(row, draft, target),
+        label: this.#rowLabel(row, state),
       })),
       MAX_VISIBLE,
       selectTheme,
@@ -410,8 +383,8 @@ export class ScopePicker extends Container implements Focusable {
           )
         : list,
     );
-    this.#header.setText(this.#headerText(target, draft));
-    this.#hint.setText(this.#hintText(target));
+    this.#header.setText(this.#headerText(state));
+    this.#hint.setText(this.#hintText(state));
     this.#tui.requestRender();
   }
 }

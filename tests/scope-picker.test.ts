@@ -60,10 +60,14 @@ const currentTarget = (scope: readonly ModelRef[], current: ModelRef): ScopeTarg
   current,
 });
 
-const open = (targets: readonly ScopeTarget[], initial: ScopeTargetId) => {
+const open = (
+  targets: readonly ScopeTarget[],
+  initial: ScopeTargetId,
+  available: readonly ModelInfo[] = catalog,
+) => {
   const onSave = vi.fn();
   const onCancel = vi.fn();
-  const picker = new ScopePicker(tui, catalog, targets, initial, onSave, onCancel);
+  const picker = new ScopePicker(tui, available, targets, initial, onSave, onCancel);
   return { picker, onSave, onCancel };
 };
 
@@ -270,6 +274,19 @@ describe("ScopePicker", () => {
     expect(screen).toContain("current anthropic/sonnet");
     picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenLastCalledWith("current", { scope: [] });
+  });
+
+  test("escape cancels with no matching models and with an empty catalog", () => {
+    const noMatch = open([roleTarget("root", "Main", [pro])], "root");
+    for (const letter of "zzz") noMatch.picker.handleInput(letter);
+    expect(drawn(noMatch.picker)).toContain("no matching models");
+    noMatch.picker.handleInput(ESCAPE);
+    expect(noMatch.onCancel).toHaveBeenCalledTimes(1);
+
+    const empty = open([roleTarget("root", "Main", [])], "root", []);
+    expect(drawn(empty.picker)).toContain("no models available");
+    empty.picker.handleInput(ESCAPE);
+    expect(empty.onCancel).toHaveBeenCalledTimes(1);
   });
 
   test("an unavailable scoped ref is shown and can be removed", () => {
