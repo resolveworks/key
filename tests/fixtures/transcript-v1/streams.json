@@ -1,0 +1,4355 @@
+{
+  "tool-live-settlement": [
+    {
+      "event": "snapshot",
+      "data": "{\"view\":{\"conversation\":{\"id\":4},\"entries\":[],\"docs\":{\"pi.agent\":{\"model\":{\"provider\":\"deepseek\",\"modelId\":\"deepseek-flash\"},\"thinkingLevel\":\"high\",\"cwd\":\"/\"},\"pi.live\":{},\"pi.inbox\":{\"items\":[]},\"pi.provider\":{\"sessionId\":\"fixture-4\"},\"pi.usage\":{\"models\":{},\"tools\":{}}}},\"stats\":{\"contextWindow\":128000,\"branch\":\"fixture\"},\"contextTokens\":0}",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 0
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/entries\",\"value\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"Check the file\",\"timestamp\":1}],\"id\":10,\"conversationId\":4},{\"kind\":\"pi.assistant\",\"model\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"fixture-call\",\"name\":\"fixture_tool\",\"arguments\":{\"path\":\"test.txt\"}}],\"api\":\"faux\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":2}],\"id\":11,\"conversationId\":4}]},{\"op\":\"add\",\"path\":\"/view/docs/pi.live/tools\",\"value\":[{\"callId\":\"fixture-call\",\"name\":\"fixture_tool\",\"status\":\"running\"}]},{\"op\":\"replace\",\"path\":\"/contextTokens\",\"value\":32}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {
+              "tools": [
+                {
+                  "callId": "fixture-call",
+                  "name": "fixture_tool",
+                  "status": "running"
+                }
+              ]
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 32
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"add\",\"path\":\"/view/docs/pi.live/tools/0/output\",\"value\":\"reading…\"},{\"op\":\"add\",\"path\":\"/view/docs/pi.live/tools/0/details\",\"value\":{\"a/~\":null,\"removed\":true}}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {
+              "tools": [
+                {
+                  "callId": "fixture-call",
+                  "name": "fixture_tool",
+                  "status": "running",
+                  "output": "reading…",
+                  "details": {
+                    "a/~": null,
+                    "removed": true
+                  }
+                }
+              ]
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 32
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"remove\",\"path\":\"/view/docs/pi.live/tools/0/details/removed\"},{\"op\":\"replace\",\"path\":\"/view/docs/pi.live/tools/0/details/a~1~0\",\"value\":[null,\"ok\"]},{\"op\":\"add\",\"path\":\"/view/docs/pi.live/tools/0/details/added\",\"value\":null},{\"op\":\"remove\",\"path\":\"/view/docs/pi.live/tools/0/output\"}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {
+              "tools": [
+                {
+                  "callId": "fixture-call",
+                  "name": "fixture_tool",
+                  "status": "running",
+                  "details": {
+                    "a/~": [null, "ok"],
+                    "added": null
+                  }
+                }
+              ]
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 32
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/entries\",\"value\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"Check the file\",\"timestamp\":1}],\"id\":10,\"conversationId\":4},{\"kind\":\"pi.assistant\",\"model\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"fixture-call\",\"name\":\"fixture_tool\",\"arguments\":{\"path\":\"test.txt\"}}],\"api\":\"faux\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":2}],\"id\":11,\"conversationId\":4},{\"kind\":\"pi.tool-result\",\"model\":[{\"role\":\"toolResult\",\"toolCallId\":\"fixture-call\",\"toolName\":\"fixture_tool\",\"content\":[{\"type\":\"text\",\"text\":\"read test.txt\"}],\"details\":{\"a/~\":null},\"isError\":false,\"timestamp\":2}],\"id\":12,\"conversationId\":4}]},{\"op\":\"remove\",\"path\":\"/view/docs/pi.live/tools\"},{\"op\":\"replace\",\"path\":\"/contextTokens\",\"value\":17}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 17
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"add\",\"path\":\"/view/docs/pi.live/generation\",\"value\":{\"attempt\":1,\"message\":{\"role\":\"assistant\",\"api\":\"openai-completions\",\"content\":[{\"type\":\"text\",\"text\":\"It's\"}],\"timestamp\":2,\"stopReason\":\"pending\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}}}}}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {
+              "generation": {
+                "attempt": 1,
+                "message": {
+                  "role": "assistant",
+                  "api": "openai-completions",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "It's"
+                    }
+                  ],
+                  "timestamp": 2,
+                  "stopReason": "pending",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  }
+                }
+              }
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 17
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/docs/pi.live/generation/message/content/0/text\",\"value\":\"It's clean.\"},{\"op\":\"add\",\"path\":\"/view/docs/pi.live/generation/message/content/1\",\"value\":{\"type\":\"text\",\"text\":\"No edits needed.\"}}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {
+              "generation": {
+                "attempt": 1,
+                "message": {
+                  "role": "assistant",
+                  "api": "openai-completions",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "It's clean."
+                    },
+                    {
+                      "type": "text",
+                      "text": "No edits needed."
+                    }
+                  ],
+                  "timestamp": 2,
+                  "stopReason": "pending",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  }
+                }
+              }
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 17
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/entries\",\"value\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"Check the file\",\"timestamp\":1}],\"id\":10,\"conversationId\":4},{\"kind\":\"pi.assistant\",\"model\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"fixture-call\",\"name\":\"fixture_tool\",\"arguments\":{\"path\":\"test.txt\"}}],\"api\":\"faux\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":2}],\"id\":11,\"conversationId\":4},{\"kind\":\"pi.tool-result\",\"model\":[{\"role\":\"toolResult\",\"toolCallId\":\"fixture-call\",\"toolName\":\"fixture_tool\",\"content\":[{\"type\":\"text\",\"text\":\"read test.txt\"}],\"details\":{\"a/~\":null},\"isError\":false,\"timestamp\":2}],\"id\":12,\"conversationId\":4},{\"kind\":\"pi.assistant\",\"model\":[{\"role\":\"assistant\",\"api\":\"openai-completions\",\"content\":[{\"type\":\"text\",\"text\":\"It's clean. No edits needed.\"}],\"timestamp\":2,\"stopReason\":\"stop\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}}}],\"id\":13,\"conversationId\":4}]},{\"op\":\"remove\",\"path\":\"/view/docs/pi.live/generation\"},{\"op\":\"replace\",\"path\":\"/contextTokens\",\"value\":25}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "api": "openai-completions",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "It's clean. No edits needed."
+                    }
+                  ],
+                  "timestamp": 2,
+                  "stopReason": "stop",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  }
+                }
+              ],
+              "id": 13,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 25
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"remove\",\"path\":\"/view/docs/pi.live\"}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "api": "openai-completions",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "It's clean. No edits needed."
+                    }
+                  ],
+                  "timestamp": 2,
+                  "stopReason": "stop",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  }
+                }
+              ],
+              "id": 13,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 25
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/docs/pi.agent/model/modelId\",\"value\":\"deepseek-chat\"},{\"op\":\"replace\",\"path\":\"/stats\",\"value\":{\"contextWindow\":128000}}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 4
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "Check the file",
+                  "timestamp": 1
+                }
+              ],
+              "id": 10,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "fixture-call",
+                      "name": "fixture_tool",
+                      "arguments": {
+                        "path": "test.txt"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 2
+                }
+              ],
+              "id": 11,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.tool-result",
+              "model": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "fixture-call",
+                  "toolName": "fixture_tool",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "read test.txt"
+                    }
+                  ],
+                  "details": {
+                    "a/~": null
+                  },
+                  "isError": false,
+                  "timestamp": 2
+                }
+              ],
+              "id": 12,
+              "conversationId": 4
+            },
+            {
+              "kind": "pi.assistant",
+              "model": [
+                {
+                  "role": "assistant",
+                  "api": "openai-completions",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "It's clean. No edits needed."
+                    }
+                  ],
+                  "timestamp": 2,
+                  "stopReason": "stop",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  }
+                }
+              ],
+              "id": 13,
+              "conversationId": 4
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-chat"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-4"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000
+        },
+        "contextTokens": 25
+      }
+    }
+  ],
+  "window-trim": [
+    {
+      "event": "snapshot",
+      "data": "{\"view\":{\"conversation\":{\"id\":15},\"entries\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 0\",\"timestamp\":0}],\"id\":21,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 1\",\"timestamp\":1}],\"id\":22,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 2\",\"timestamp\":2}],\"id\":23,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 3\",\"timestamp\":3}],\"id\":24,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 4\",\"timestamp\":4}],\"id\":25,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 5\",\"timestamp\":5}],\"id\":26,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 6\",\"timestamp\":6}],\"id\":27,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 7\",\"timestamp\":7}],\"id\":28,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 8\",\"timestamp\":8}],\"id\":29,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 9\",\"timestamp\":9}],\"id\":30,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 10\",\"timestamp\":10}],\"id\":31,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 11\",\"timestamp\":11}],\"id\":32,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 12\",\"timestamp\":12}],\"id\":33,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 13\",\"timestamp\":13}],\"id\":34,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 14\",\"timestamp\":14}],\"id\":35,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 15\",\"timestamp\":15}],\"id\":36,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 16\",\"timestamp\":16}],\"id\":37,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 17\",\"timestamp\":17}],\"id\":38,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 18\",\"timestamp\":18}],\"id\":39,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 19\",\"timestamp\":19}],\"id\":40,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 20\",\"timestamp\":20}],\"id\":41,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 21\",\"timestamp\":21}],\"id\":42,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 22\",\"timestamp\":22}],\"id\":43,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 23\",\"timestamp\":23}],\"id\":44,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 24\",\"timestamp\":24}],\"id\":45,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 25\",\"timestamp\":25}],\"id\":46,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 26\",\"timestamp\":26}],\"id\":47,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 27\",\"timestamp\":27}],\"id\":48,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 28\",\"timestamp\":28}],\"id\":49,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 29\",\"timestamp\":29}],\"id\":50,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 30\",\"timestamp\":30}],\"id\":51,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 31\",\"timestamp\":31}],\"id\":52,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 32\",\"timestamp\":32}],\"id\":53,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 33\",\"timestamp\":33}],\"id\":54,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 34\",\"timestamp\":34}],\"id\":55,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 35\",\"timestamp\":35}],\"id\":56,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 36\",\"timestamp\":36}],\"id\":57,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 37\",\"timestamp\":37}],\"id\":58,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 38\",\"timestamp\":38}],\"id\":59,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 39\",\"timestamp\":39}],\"id\":60,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 40\",\"timestamp\":40}],\"id\":61,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 41\",\"timestamp\":41}],\"id\":62,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 42\",\"timestamp\":42}],\"id\":63,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 43\",\"timestamp\":43}],\"id\":64,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 44\",\"timestamp\":44}],\"id\":65,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 45\",\"timestamp\":45}],\"id\":66,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 46\",\"timestamp\":46}],\"id\":67,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 47\",\"timestamp\":47}],\"id\":68,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 48\",\"timestamp\":48}],\"id\":69,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 49\",\"timestamp\":49}],\"id\":70,\"conversationId\":15}],\"docs\":{\"pi.agent\":{\"model\":{\"provider\":\"deepseek\",\"modelId\":\"deepseek-flash\"},\"thinkingLevel\":\"high\",\"cwd\":\"/\"},\"pi.live\":{},\"pi.inbox\":{\"items\":[]},\"pi.provider\":{\"sessionId\":\"fixture-15\"},\"pi.usage\":{\"models\":{},\"tools\":{}}}},\"stats\":{\"contextWindow\":128000,\"branch\":\"fixture\"},\"contextTokens\":100}",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 15
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 0",
+                  "timestamp": 0
+                }
+              ],
+              "id": 21,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 1",
+                  "timestamp": 1
+                }
+              ],
+              "id": 22,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 2",
+                  "timestamp": 2
+                }
+              ],
+              "id": 23,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 3",
+                  "timestamp": 3
+                }
+              ],
+              "id": 24,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 4",
+                  "timestamp": 4
+                }
+              ],
+              "id": 25,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 5",
+                  "timestamp": 5
+                }
+              ],
+              "id": 26,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 6",
+                  "timestamp": 6
+                }
+              ],
+              "id": 27,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 7",
+                  "timestamp": 7
+                }
+              ],
+              "id": 28,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 8",
+                  "timestamp": 8
+                }
+              ],
+              "id": 29,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 9",
+                  "timestamp": 9
+                }
+              ],
+              "id": 30,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 10",
+                  "timestamp": 10
+                }
+              ],
+              "id": 31,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 11",
+                  "timestamp": 11
+                }
+              ],
+              "id": 32,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 12",
+                  "timestamp": 12
+                }
+              ],
+              "id": 33,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 13",
+                  "timestamp": 13
+                }
+              ],
+              "id": 34,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 14",
+                  "timestamp": 14
+                }
+              ],
+              "id": 35,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 15",
+                  "timestamp": 15
+                }
+              ],
+              "id": 36,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 16",
+                  "timestamp": 16
+                }
+              ],
+              "id": 37,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 17",
+                  "timestamp": 17
+                }
+              ],
+              "id": 38,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 18",
+                  "timestamp": 18
+                }
+              ],
+              "id": 39,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 19",
+                  "timestamp": 19
+                }
+              ],
+              "id": 40,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 20",
+                  "timestamp": 20
+                }
+              ],
+              "id": 41,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 21",
+                  "timestamp": 21
+                }
+              ],
+              "id": 42,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 22",
+                  "timestamp": 22
+                }
+              ],
+              "id": 43,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 23",
+                  "timestamp": 23
+                }
+              ],
+              "id": 44,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 24",
+                  "timestamp": 24
+                }
+              ],
+              "id": 45,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 25",
+                  "timestamp": 25
+                }
+              ],
+              "id": 46,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 26",
+                  "timestamp": 26
+                }
+              ],
+              "id": 47,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 27",
+                  "timestamp": 27
+                }
+              ],
+              "id": 48,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 28",
+                  "timestamp": 28
+                }
+              ],
+              "id": 49,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 29",
+                  "timestamp": 29
+                }
+              ],
+              "id": 50,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 30",
+                  "timestamp": 30
+                }
+              ],
+              "id": 51,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 31",
+                  "timestamp": 31
+                }
+              ],
+              "id": 52,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 32",
+                  "timestamp": 32
+                }
+              ],
+              "id": 53,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 33",
+                  "timestamp": 33
+                }
+              ],
+              "id": 54,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 34",
+                  "timestamp": 34
+                }
+              ],
+              "id": 55,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 35",
+                  "timestamp": 35
+                }
+              ],
+              "id": 56,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 36",
+                  "timestamp": 36
+                }
+              ],
+              "id": 57,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 37",
+                  "timestamp": 37
+                }
+              ],
+              "id": 58,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 38",
+                  "timestamp": 38
+                }
+              ],
+              "id": 59,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 39",
+                  "timestamp": 39
+                }
+              ],
+              "id": 60,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 40",
+                  "timestamp": 40
+                }
+              ],
+              "id": 61,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 41",
+                  "timestamp": 41
+                }
+              ],
+              "id": 62,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 42",
+                  "timestamp": 42
+                }
+              ],
+              "id": 63,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 43",
+                  "timestamp": 43
+                }
+              ],
+              "id": 64,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 44",
+                  "timestamp": 44
+                }
+              ],
+              "id": 65,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 45",
+                  "timestamp": 45
+                }
+              ],
+              "id": 66,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 46",
+                  "timestamp": 46
+                }
+              ],
+              "id": 67,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 47",
+                  "timestamp": 47
+                }
+              ],
+              "id": 68,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 48",
+                  "timestamp": 48
+                }
+              ],
+              "id": 69,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 49",
+                  "timestamp": 49
+                }
+              ],
+              "id": 70,
+              "conversationId": 15
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-15"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 100
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/entries\",\"value\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 0\",\"timestamp\":0}],\"id\":21,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 1\",\"timestamp\":1}],\"id\":22,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 2\",\"timestamp\":2}],\"id\":23,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 3\",\"timestamp\":3}],\"id\":24,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 4\",\"timestamp\":4}],\"id\":25,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 5\",\"timestamp\":5}],\"id\":26,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 6\",\"timestamp\":6}],\"id\":27,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 7\",\"timestamp\":7}],\"id\":28,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 8\",\"timestamp\":8}],\"id\":29,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 9\",\"timestamp\":9}],\"id\":30,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 10\",\"timestamp\":10}],\"id\":31,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 11\",\"timestamp\":11}],\"id\":32,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 12\",\"timestamp\":12}],\"id\":33,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 13\",\"timestamp\":13}],\"id\":34,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 14\",\"timestamp\":14}],\"id\":35,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 15\",\"timestamp\":15}],\"id\":36,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 16\",\"timestamp\":16}],\"id\":37,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 17\",\"timestamp\":17}],\"id\":38,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 18\",\"timestamp\":18}],\"id\":39,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 19\",\"timestamp\":19}],\"id\":40,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 20\",\"timestamp\":20}],\"id\":41,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 21\",\"timestamp\":21}],\"id\":42,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 22\",\"timestamp\":22}],\"id\":43,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 23\",\"timestamp\":23}],\"id\":44,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 24\",\"timestamp\":24}],\"id\":45,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 25\",\"timestamp\":25}],\"id\":46,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 26\",\"timestamp\":26}],\"id\":47,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 27\",\"timestamp\":27}],\"id\":48,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 28\",\"timestamp\":28}],\"id\":49,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 29\",\"timestamp\":29}],\"id\":50,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 30\",\"timestamp\":30}],\"id\":51,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 31\",\"timestamp\":31}],\"id\":52,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 32\",\"timestamp\":32}],\"id\":53,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 33\",\"timestamp\":33}],\"id\":54,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 34\",\"timestamp\":34}],\"id\":55,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 35\",\"timestamp\":35}],\"id\":56,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 36\",\"timestamp\":36}],\"id\":57,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 37\",\"timestamp\":37}],\"id\":58,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 38\",\"timestamp\":38}],\"id\":59,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 39\",\"timestamp\":39}],\"id\":60,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 40\",\"timestamp\":40}],\"id\":61,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 41\",\"timestamp\":41}],\"id\":62,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 42\",\"timestamp\":42}],\"id\":63,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 43\",\"timestamp\":43}],\"id\":64,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 44\",\"timestamp\":44}],\"id\":65,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 45\",\"timestamp\":45}],\"id\":66,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 46\",\"timestamp\":46}],\"id\":67,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 47\",\"timestamp\":47}],\"id\":68,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 48\",\"timestamp\":48}],\"id\":69,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 49\",\"timestamp\":49}],\"id\":70,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 50\",\"timestamp\":50}],\"id\":72,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 51\",\"timestamp\":51}],\"id\":73,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 52\",\"timestamp\":52}],\"id\":74,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 53\",\"timestamp\":53}],\"id\":75,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 54\",\"timestamp\":54}],\"id\":76,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 55\",\"timestamp\":55}],\"id\":77,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 56\",\"timestamp\":56}],\"id\":78,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 57\",\"timestamp\":57}],\"id\":79,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 58\",\"timestamp\":58}],\"id\":80,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 59\",\"timestamp\":59}],\"id\":81,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 60\",\"timestamp\":60}],\"id\":82,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 61\",\"timestamp\":61}],\"id\":83,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 62\",\"timestamp\":62}],\"id\":84,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 63\",\"timestamp\":63}],\"id\":85,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 64\",\"timestamp\":64}],\"id\":86,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 65\",\"timestamp\":65}],\"id\":87,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 66\",\"timestamp\":66}],\"id\":88,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 67\",\"timestamp\":67}],\"id\":89,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 68\",\"timestamp\":68}],\"id\":90,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 69\",\"timestamp\":69}],\"id\":91,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 70\",\"timestamp\":70}],\"id\":92,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 71\",\"timestamp\":71}],\"id\":93,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 72\",\"timestamp\":72}],\"id\":94,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 73\",\"timestamp\":73}],\"id\":95,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 74\",\"timestamp\":74}],\"id\":96,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 75\",\"timestamp\":75}],\"id\":97,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 76\",\"timestamp\":76}],\"id\":98,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 77\",\"timestamp\":77}],\"id\":99,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 78\",\"timestamp\":78}],\"id\":100,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 79\",\"timestamp\":79}],\"id\":101,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 80\",\"timestamp\":80}],\"id\":102,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 81\",\"timestamp\":81}],\"id\":103,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 82\",\"timestamp\":82}],\"id\":104,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 83\",\"timestamp\":83}],\"id\":105,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 84\",\"timestamp\":84}],\"id\":106,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 85\",\"timestamp\":85}],\"id\":107,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 86\",\"timestamp\":86}],\"id\":108,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 87\",\"timestamp\":87}],\"id\":109,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 88\",\"timestamp\":88}],\"id\":110,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 89\",\"timestamp\":89}],\"id\":111,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 90\",\"timestamp\":90}],\"id\":112,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 91\",\"timestamp\":91}],\"id\":113,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 92\",\"timestamp\":92}],\"id\":114,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 93\",\"timestamp\":93}],\"id\":115,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 94\",\"timestamp\":94}],\"id\":116,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 95\",\"timestamp\":95}],\"id\":117,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 96\",\"timestamp\":96}],\"id\":118,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 97\",\"timestamp\":97}],\"id\":119,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 98\",\"timestamp\":98}],\"id\":120,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 99\",\"timestamp\":99}],\"id\":121,\"conversationId\":15}]},{\"op\":\"replace\",\"path\":\"/contextTokens\",\"value\":200}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 15
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 0",
+                  "timestamp": 0
+                }
+              ],
+              "id": 21,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 1",
+                  "timestamp": 1
+                }
+              ],
+              "id": 22,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 2",
+                  "timestamp": 2
+                }
+              ],
+              "id": 23,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 3",
+                  "timestamp": 3
+                }
+              ],
+              "id": 24,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 4",
+                  "timestamp": 4
+                }
+              ],
+              "id": 25,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 5",
+                  "timestamp": 5
+                }
+              ],
+              "id": 26,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 6",
+                  "timestamp": 6
+                }
+              ],
+              "id": 27,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 7",
+                  "timestamp": 7
+                }
+              ],
+              "id": 28,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 8",
+                  "timestamp": 8
+                }
+              ],
+              "id": 29,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 9",
+                  "timestamp": 9
+                }
+              ],
+              "id": 30,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 10",
+                  "timestamp": 10
+                }
+              ],
+              "id": 31,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 11",
+                  "timestamp": 11
+                }
+              ],
+              "id": 32,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 12",
+                  "timestamp": 12
+                }
+              ],
+              "id": 33,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 13",
+                  "timestamp": 13
+                }
+              ],
+              "id": 34,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 14",
+                  "timestamp": 14
+                }
+              ],
+              "id": 35,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 15",
+                  "timestamp": 15
+                }
+              ],
+              "id": 36,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 16",
+                  "timestamp": 16
+                }
+              ],
+              "id": 37,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 17",
+                  "timestamp": 17
+                }
+              ],
+              "id": 38,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 18",
+                  "timestamp": 18
+                }
+              ],
+              "id": 39,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 19",
+                  "timestamp": 19
+                }
+              ],
+              "id": 40,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 20",
+                  "timestamp": 20
+                }
+              ],
+              "id": 41,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 21",
+                  "timestamp": 21
+                }
+              ],
+              "id": 42,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 22",
+                  "timestamp": 22
+                }
+              ],
+              "id": 43,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 23",
+                  "timestamp": 23
+                }
+              ],
+              "id": 44,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 24",
+                  "timestamp": 24
+                }
+              ],
+              "id": 45,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 25",
+                  "timestamp": 25
+                }
+              ],
+              "id": 46,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 26",
+                  "timestamp": 26
+                }
+              ],
+              "id": 47,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 27",
+                  "timestamp": 27
+                }
+              ],
+              "id": 48,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 28",
+                  "timestamp": 28
+                }
+              ],
+              "id": 49,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 29",
+                  "timestamp": 29
+                }
+              ],
+              "id": 50,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 30",
+                  "timestamp": 30
+                }
+              ],
+              "id": 51,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 31",
+                  "timestamp": 31
+                }
+              ],
+              "id": 52,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 32",
+                  "timestamp": 32
+                }
+              ],
+              "id": 53,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 33",
+                  "timestamp": 33
+                }
+              ],
+              "id": 54,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 34",
+                  "timestamp": 34
+                }
+              ],
+              "id": 55,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 35",
+                  "timestamp": 35
+                }
+              ],
+              "id": 56,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 36",
+                  "timestamp": 36
+                }
+              ],
+              "id": 57,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 37",
+                  "timestamp": 37
+                }
+              ],
+              "id": 58,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 38",
+                  "timestamp": 38
+                }
+              ],
+              "id": 59,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 39",
+                  "timestamp": 39
+                }
+              ],
+              "id": 60,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 40",
+                  "timestamp": 40
+                }
+              ],
+              "id": 61,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 41",
+                  "timestamp": 41
+                }
+              ],
+              "id": 62,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 42",
+                  "timestamp": 42
+                }
+              ],
+              "id": 63,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 43",
+                  "timestamp": 43
+                }
+              ],
+              "id": 64,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 44",
+                  "timestamp": 44
+                }
+              ],
+              "id": 65,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 45",
+                  "timestamp": 45
+                }
+              ],
+              "id": 66,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 46",
+                  "timestamp": 46
+                }
+              ],
+              "id": 67,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 47",
+                  "timestamp": 47
+                }
+              ],
+              "id": 68,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 48",
+                  "timestamp": 48
+                }
+              ],
+              "id": 69,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 49",
+                  "timestamp": 49
+                }
+              ],
+              "id": 70,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 50",
+                  "timestamp": 50
+                }
+              ],
+              "id": 72,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 51",
+                  "timestamp": 51
+                }
+              ],
+              "id": 73,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 52",
+                  "timestamp": 52
+                }
+              ],
+              "id": 74,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 53",
+                  "timestamp": 53
+                }
+              ],
+              "id": 75,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 54",
+                  "timestamp": 54
+                }
+              ],
+              "id": 76,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 55",
+                  "timestamp": 55
+                }
+              ],
+              "id": 77,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 56",
+                  "timestamp": 56
+                }
+              ],
+              "id": 78,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 57",
+                  "timestamp": 57
+                }
+              ],
+              "id": 79,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 58",
+                  "timestamp": 58
+                }
+              ],
+              "id": 80,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 59",
+                  "timestamp": 59
+                }
+              ],
+              "id": 81,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 60",
+                  "timestamp": 60
+                }
+              ],
+              "id": 82,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 61",
+                  "timestamp": 61
+                }
+              ],
+              "id": 83,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 62",
+                  "timestamp": 62
+                }
+              ],
+              "id": 84,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 63",
+                  "timestamp": 63
+                }
+              ],
+              "id": 85,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 64",
+                  "timestamp": 64
+                }
+              ],
+              "id": 86,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 65",
+                  "timestamp": 65
+                }
+              ],
+              "id": 87,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 66",
+                  "timestamp": 66
+                }
+              ],
+              "id": 88,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 67",
+                  "timestamp": 67
+                }
+              ],
+              "id": 89,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 68",
+                  "timestamp": 68
+                }
+              ],
+              "id": 90,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 69",
+                  "timestamp": 69
+                }
+              ],
+              "id": 91,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 70",
+                  "timestamp": 70
+                }
+              ],
+              "id": 92,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 71",
+                  "timestamp": 71
+                }
+              ],
+              "id": 93,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 72",
+                  "timestamp": 72
+                }
+              ],
+              "id": 94,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 73",
+                  "timestamp": 73
+                }
+              ],
+              "id": 95,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 74",
+                  "timestamp": 74
+                }
+              ],
+              "id": 96,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 75",
+                  "timestamp": 75
+                }
+              ],
+              "id": 97,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 76",
+                  "timestamp": 76
+                }
+              ],
+              "id": 98,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 77",
+                  "timestamp": 77
+                }
+              ],
+              "id": 99,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 78",
+                  "timestamp": 78
+                }
+              ],
+              "id": 100,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 79",
+                  "timestamp": 79
+                }
+              ],
+              "id": 101,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 80",
+                  "timestamp": 80
+                }
+              ],
+              "id": 102,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 81",
+                  "timestamp": 81
+                }
+              ],
+              "id": 103,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 82",
+                  "timestamp": 82
+                }
+              ],
+              "id": 104,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 83",
+                  "timestamp": 83
+                }
+              ],
+              "id": 105,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 84",
+                  "timestamp": 84
+                }
+              ],
+              "id": 106,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 85",
+                  "timestamp": 85
+                }
+              ],
+              "id": 107,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 86",
+                  "timestamp": 86
+                }
+              ],
+              "id": 108,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 87",
+                  "timestamp": 87
+                }
+              ],
+              "id": 109,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 88",
+                  "timestamp": 88
+                }
+              ],
+              "id": 110,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 89",
+                  "timestamp": 89
+                }
+              ],
+              "id": 111,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 90",
+                  "timestamp": 90
+                }
+              ],
+              "id": 112,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 91",
+                  "timestamp": 91
+                }
+              ],
+              "id": 113,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 92",
+                  "timestamp": 92
+                }
+              ],
+              "id": 114,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 93",
+                  "timestamp": 93
+                }
+              ],
+              "id": 115,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 94",
+                  "timestamp": 94
+                }
+              ],
+              "id": 116,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 95",
+                  "timestamp": 95
+                }
+              ],
+              "id": 117,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 96",
+                  "timestamp": 96
+                }
+              ],
+              "id": 118,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 97",
+                  "timestamp": 97
+                }
+              ],
+              "id": 119,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 98",
+                  "timestamp": 98
+                }
+              ],
+              "id": 120,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 99",
+                  "timestamp": 99
+                }
+              ],
+              "id": 121,
+              "conversationId": 15
+            }
+          ],
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-15"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 200
+      }
+    },
+    {
+      "event": "patch",
+      "data": "[{\"op\":\"replace\",\"path\":\"/view/entries\",\"value\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 51\",\"timestamp\":51}],\"id\":73,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 52\",\"timestamp\":52}],\"id\":74,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 53\",\"timestamp\":53}],\"id\":75,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 54\",\"timestamp\":54}],\"id\":76,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 55\",\"timestamp\":55}],\"id\":77,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 56\",\"timestamp\":56}],\"id\":78,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 57\",\"timestamp\":57}],\"id\":79,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 58\",\"timestamp\":58}],\"id\":80,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 59\",\"timestamp\":59}],\"id\":81,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 60\",\"timestamp\":60}],\"id\":82,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 61\",\"timestamp\":61}],\"id\":83,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 62\",\"timestamp\":62}],\"id\":84,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 63\",\"timestamp\":63}],\"id\":85,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 64\",\"timestamp\":64}],\"id\":86,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 65\",\"timestamp\":65}],\"id\":87,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 66\",\"timestamp\":66}],\"id\":88,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 67\",\"timestamp\":67}],\"id\":89,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 68\",\"timestamp\":68}],\"id\":90,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 69\",\"timestamp\":69}],\"id\":91,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 70\",\"timestamp\":70}],\"id\":92,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 71\",\"timestamp\":71}],\"id\":93,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 72\",\"timestamp\":72}],\"id\":94,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 73\",\"timestamp\":73}],\"id\":95,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 74\",\"timestamp\":74}],\"id\":96,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 75\",\"timestamp\":75}],\"id\":97,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 76\",\"timestamp\":76}],\"id\":98,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 77\",\"timestamp\":77}],\"id\":99,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 78\",\"timestamp\":78}],\"id\":100,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 79\",\"timestamp\":79}],\"id\":101,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 80\",\"timestamp\":80}],\"id\":102,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 81\",\"timestamp\":81}],\"id\":103,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 82\",\"timestamp\":82}],\"id\":104,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 83\",\"timestamp\":83}],\"id\":105,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 84\",\"timestamp\":84}],\"id\":106,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 85\",\"timestamp\":85}],\"id\":107,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 86\",\"timestamp\":86}],\"id\":108,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 87\",\"timestamp\":87}],\"id\":109,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 88\",\"timestamp\":88}],\"id\":110,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 89\",\"timestamp\":89}],\"id\":111,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 90\",\"timestamp\":90}],\"id\":112,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 91\",\"timestamp\":91}],\"id\":113,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 92\",\"timestamp\":92}],\"id\":114,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 93\",\"timestamp\":93}],\"id\":115,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 94\",\"timestamp\":94}],\"id\":116,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 95\",\"timestamp\":95}],\"id\":117,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 96\",\"timestamp\":96}],\"id\":118,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 97\",\"timestamp\":97}],\"id\":119,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 98\",\"timestamp\":98}],\"id\":120,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 99\",\"timestamp\":99}],\"id\":121,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 100\",\"timestamp\":100}],\"id\":122,\"conversationId\":15}]},{\"op\":\"add\",\"path\":\"/view/before\",\"value\":72},{\"op\":\"replace\",\"path\":\"/contextTokens\",\"value\":203}]",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 15
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 51",
+                  "timestamp": 51
+                }
+              ],
+              "id": 73,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 52",
+                  "timestamp": 52
+                }
+              ],
+              "id": 74,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 53",
+                  "timestamp": 53
+                }
+              ],
+              "id": 75,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 54",
+                  "timestamp": 54
+                }
+              ],
+              "id": 76,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 55",
+                  "timestamp": 55
+                }
+              ],
+              "id": 77,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 56",
+                  "timestamp": 56
+                }
+              ],
+              "id": 78,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 57",
+                  "timestamp": 57
+                }
+              ],
+              "id": 79,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 58",
+                  "timestamp": 58
+                }
+              ],
+              "id": 80,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 59",
+                  "timestamp": 59
+                }
+              ],
+              "id": 81,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 60",
+                  "timestamp": 60
+                }
+              ],
+              "id": 82,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 61",
+                  "timestamp": 61
+                }
+              ],
+              "id": 83,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 62",
+                  "timestamp": 62
+                }
+              ],
+              "id": 84,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 63",
+                  "timestamp": 63
+                }
+              ],
+              "id": 85,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 64",
+                  "timestamp": 64
+                }
+              ],
+              "id": 86,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 65",
+                  "timestamp": 65
+                }
+              ],
+              "id": 87,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 66",
+                  "timestamp": 66
+                }
+              ],
+              "id": 88,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 67",
+                  "timestamp": 67
+                }
+              ],
+              "id": 89,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 68",
+                  "timestamp": 68
+                }
+              ],
+              "id": 90,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 69",
+                  "timestamp": 69
+                }
+              ],
+              "id": 91,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 70",
+                  "timestamp": 70
+                }
+              ],
+              "id": 92,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 71",
+                  "timestamp": 71
+                }
+              ],
+              "id": 93,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 72",
+                  "timestamp": 72
+                }
+              ],
+              "id": 94,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 73",
+                  "timestamp": 73
+                }
+              ],
+              "id": 95,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 74",
+                  "timestamp": 74
+                }
+              ],
+              "id": 96,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 75",
+                  "timestamp": 75
+                }
+              ],
+              "id": 97,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 76",
+                  "timestamp": 76
+                }
+              ],
+              "id": 98,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 77",
+                  "timestamp": 77
+                }
+              ],
+              "id": 99,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 78",
+                  "timestamp": 78
+                }
+              ],
+              "id": 100,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 79",
+                  "timestamp": 79
+                }
+              ],
+              "id": 101,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 80",
+                  "timestamp": 80
+                }
+              ],
+              "id": 102,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 81",
+                  "timestamp": 81
+                }
+              ],
+              "id": 103,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 82",
+                  "timestamp": 82
+                }
+              ],
+              "id": 104,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 83",
+                  "timestamp": 83
+                }
+              ],
+              "id": 105,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 84",
+                  "timestamp": 84
+                }
+              ],
+              "id": 106,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 85",
+                  "timestamp": 85
+                }
+              ],
+              "id": 107,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 86",
+                  "timestamp": 86
+                }
+              ],
+              "id": 108,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 87",
+                  "timestamp": 87
+                }
+              ],
+              "id": 109,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 88",
+                  "timestamp": 88
+                }
+              ],
+              "id": 110,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 89",
+                  "timestamp": 89
+                }
+              ],
+              "id": 111,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 90",
+                  "timestamp": 90
+                }
+              ],
+              "id": 112,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 91",
+                  "timestamp": 91
+                }
+              ],
+              "id": 113,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 92",
+                  "timestamp": 92
+                }
+              ],
+              "id": 114,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 93",
+                  "timestamp": 93
+                }
+              ],
+              "id": 115,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 94",
+                  "timestamp": 94
+                }
+              ],
+              "id": 116,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 95",
+                  "timestamp": 95
+                }
+              ],
+              "id": 117,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 96",
+                  "timestamp": 96
+                }
+              ],
+              "id": 118,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 97",
+                  "timestamp": 97
+                }
+              ],
+              "id": 119,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 98",
+                  "timestamp": 98
+                }
+              ],
+              "id": 120,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 99",
+                  "timestamp": 99
+                }
+              ],
+              "id": 121,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 100",
+                  "timestamp": 100
+                }
+              ],
+              "id": 122,
+              "conversationId": 15
+            }
+          ],
+          "before": 72,
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-15"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 203
+      }
+    }
+  ],
+  "reconnect": [
+    {
+      "event": "snapshot",
+      "data": "{\"view\":{\"conversation\":{\"id\":15},\"entries\":[{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 103\",\"timestamp\":103}],\"id\":125,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 104\",\"timestamp\":104}],\"id\":126,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 105\",\"timestamp\":105}],\"id\":127,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 106\",\"timestamp\":106}],\"id\":128,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 107\",\"timestamp\":107}],\"id\":129,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 108\",\"timestamp\":108}],\"id\":130,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 109\",\"timestamp\":109}],\"id\":131,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 110\",\"timestamp\":110}],\"id\":132,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 111\",\"timestamp\":111}],\"id\":133,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 112\",\"timestamp\":112}],\"id\":134,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 113\",\"timestamp\":113}],\"id\":135,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 114\",\"timestamp\":114}],\"id\":136,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 115\",\"timestamp\":115}],\"id\":137,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 116\",\"timestamp\":116}],\"id\":138,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 117\",\"timestamp\":117}],\"id\":139,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 118\",\"timestamp\":118}],\"id\":140,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 119\",\"timestamp\":119}],\"id\":141,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 120\",\"timestamp\":120}],\"id\":142,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 121\",\"timestamp\":121}],\"id\":143,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 122\",\"timestamp\":122}],\"id\":144,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 123\",\"timestamp\":123}],\"id\":145,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 124\",\"timestamp\":124}],\"id\":146,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 125\",\"timestamp\":125}],\"id\":147,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 126\",\"timestamp\":126}],\"id\":148,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 127\",\"timestamp\":127}],\"id\":149,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 128\",\"timestamp\":128}],\"id\":150,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 129\",\"timestamp\":129}],\"id\":151,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 130\",\"timestamp\":130}],\"id\":152,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 131\",\"timestamp\":131}],\"id\":153,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 132\",\"timestamp\":132}],\"id\":154,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 133\",\"timestamp\":133}],\"id\":155,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 134\",\"timestamp\":134}],\"id\":156,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 135\",\"timestamp\":135}],\"id\":157,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 136\",\"timestamp\":136}],\"id\":158,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 137\",\"timestamp\":137}],\"id\":159,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 138\",\"timestamp\":138}],\"id\":160,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 139\",\"timestamp\":139}],\"id\":161,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 140\",\"timestamp\":140}],\"id\":162,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 141\",\"timestamp\":141}],\"id\":163,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 142\",\"timestamp\":142}],\"id\":164,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 143\",\"timestamp\":143}],\"id\":165,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 144\",\"timestamp\":144}],\"id\":166,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 145\",\"timestamp\":145}],\"id\":167,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 146\",\"timestamp\":146}],\"id\":168,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 147\",\"timestamp\":147}],\"id\":169,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 148\",\"timestamp\":148}],\"id\":170,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 149\",\"timestamp\":149}],\"id\":171,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 150\",\"timestamp\":150}],\"id\":172,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 151\",\"timestamp\":151}],\"id\":173,\"conversationId\":15},{\"kind\":\"pi.user\",\"model\":[{\"role\":\"user\",\"content\":\"line 152\",\"timestamp\":152}],\"id\":174,\"conversationId\":15}],\"before\":124,\"docs\":{\"pi.agent\":{\"model\":{\"provider\":\"deepseek\",\"modelId\":\"deepseek-flash\"},\"thinkingLevel\":\"high\",\"cwd\":\"/\"},\"pi.live\":{},\"pi.inbox\":{\"items\":[]},\"pi.provider\":{\"sessionId\":\"fixture-15\"},\"pi.usage\":{\"models\":{},\"tools\":{}}}},\"stats\":{\"contextWindow\":128000,\"branch\":\"fixture\"},\"contextTokens\":359}",
+      "expected": {
+        "view": {
+          "conversation": {
+            "id": 15
+          },
+          "entries": [
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 103",
+                  "timestamp": 103
+                }
+              ],
+              "id": 125,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 104",
+                  "timestamp": 104
+                }
+              ],
+              "id": 126,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 105",
+                  "timestamp": 105
+                }
+              ],
+              "id": 127,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 106",
+                  "timestamp": 106
+                }
+              ],
+              "id": 128,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 107",
+                  "timestamp": 107
+                }
+              ],
+              "id": 129,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 108",
+                  "timestamp": 108
+                }
+              ],
+              "id": 130,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 109",
+                  "timestamp": 109
+                }
+              ],
+              "id": 131,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 110",
+                  "timestamp": 110
+                }
+              ],
+              "id": 132,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 111",
+                  "timestamp": 111
+                }
+              ],
+              "id": 133,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 112",
+                  "timestamp": 112
+                }
+              ],
+              "id": 134,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 113",
+                  "timestamp": 113
+                }
+              ],
+              "id": 135,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 114",
+                  "timestamp": 114
+                }
+              ],
+              "id": 136,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 115",
+                  "timestamp": 115
+                }
+              ],
+              "id": 137,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 116",
+                  "timestamp": 116
+                }
+              ],
+              "id": 138,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 117",
+                  "timestamp": 117
+                }
+              ],
+              "id": 139,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 118",
+                  "timestamp": 118
+                }
+              ],
+              "id": 140,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 119",
+                  "timestamp": 119
+                }
+              ],
+              "id": 141,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 120",
+                  "timestamp": 120
+                }
+              ],
+              "id": 142,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 121",
+                  "timestamp": 121
+                }
+              ],
+              "id": 143,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 122",
+                  "timestamp": 122
+                }
+              ],
+              "id": 144,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 123",
+                  "timestamp": 123
+                }
+              ],
+              "id": 145,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 124",
+                  "timestamp": 124
+                }
+              ],
+              "id": 146,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 125",
+                  "timestamp": 125
+                }
+              ],
+              "id": 147,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 126",
+                  "timestamp": 126
+                }
+              ],
+              "id": 148,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 127",
+                  "timestamp": 127
+                }
+              ],
+              "id": 149,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 128",
+                  "timestamp": 128
+                }
+              ],
+              "id": 150,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 129",
+                  "timestamp": 129
+                }
+              ],
+              "id": 151,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 130",
+                  "timestamp": 130
+                }
+              ],
+              "id": 152,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 131",
+                  "timestamp": 131
+                }
+              ],
+              "id": 153,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 132",
+                  "timestamp": 132
+                }
+              ],
+              "id": 154,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 133",
+                  "timestamp": 133
+                }
+              ],
+              "id": 155,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 134",
+                  "timestamp": 134
+                }
+              ],
+              "id": 156,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 135",
+                  "timestamp": 135
+                }
+              ],
+              "id": 157,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 136",
+                  "timestamp": 136
+                }
+              ],
+              "id": 158,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 137",
+                  "timestamp": 137
+                }
+              ],
+              "id": 159,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 138",
+                  "timestamp": 138
+                }
+              ],
+              "id": 160,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 139",
+                  "timestamp": 139
+                }
+              ],
+              "id": 161,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 140",
+                  "timestamp": 140
+                }
+              ],
+              "id": 162,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 141",
+                  "timestamp": 141
+                }
+              ],
+              "id": 163,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 142",
+                  "timestamp": 142
+                }
+              ],
+              "id": 164,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 143",
+                  "timestamp": 143
+                }
+              ],
+              "id": 165,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 144",
+                  "timestamp": 144
+                }
+              ],
+              "id": 166,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 145",
+                  "timestamp": 145
+                }
+              ],
+              "id": 167,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 146",
+                  "timestamp": 146
+                }
+              ],
+              "id": 168,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 147",
+                  "timestamp": 147
+                }
+              ],
+              "id": 169,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 148",
+                  "timestamp": 148
+                }
+              ],
+              "id": 170,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 149",
+                  "timestamp": 149
+                }
+              ],
+              "id": 171,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 150",
+                  "timestamp": 150
+                }
+              ],
+              "id": 172,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 151",
+                  "timestamp": 151
+                }
+              ],
+              "id": 173,
+              "conversationId": 15
+            },
+            {
+              "kind": "pi.user",
+              "model": [
+                {
+                  "role": "user",
+                  "content": "line 152",
+                  "timestamp": 152
+                }
+              ],
+              "id": 174,
+              "conversationId": 15
+            }
+          ],
+          "before": 124,
+          "docs": {
+            "pi.agent": {
+              "model": {
+                "provider": "deepseek",
+                "modelId": "deepseek-flash"
+              },
+              "thinkingLevel": "high",
+              "cwd": "/"
+            },
+            "pi.live": {},
+            "pi.inbox": {
+              "items": []
+            },
+            "pi.provider": {
+              "sessionId": "fixture-15"
+            },
+            "pi.usage": {
+              "models": {},
+              "tools": {}
+            }
+          }
+        },
+        "stats": {
+          "contextWindow": 128000,
+          "branch": "fixture"
+        },
+        "contextTokens": 359
+      }
+    }
+  ]
+}

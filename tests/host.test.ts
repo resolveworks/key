@@ -9,12 +9,14 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import type {
-  AgentState,
-  ConversationView,
-  EntryRecord,
-  ModelRef,
+import {
+  type AgentState,
+  type ConversationView,
+  type EntryRecord,
+  LiveDoc,
+  type ModelRef,
 } from "@earendil-works/pi-durable";
+import { compile } from "@earendil-works/pi-schema";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { api } from "../src/api.ts";
 import { dataDir } from "../src/config.ts";
@@ -22,6 +24,8 @@ import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
 import { AGENT_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
+import { transcriptPatch } from "../src/transcript-patch.ts";
+import { TranscriptSnapshotV1 } from "../src/transcript-wire.ts";
 import {
   hostSetup,
   openHost,
@@ -30,7 +34,17 @@ import {
   route,
   turn,
   unanswered,
+  usage,
 } from "./harness.ts";
+import {
+  CaptureStream,
+  Frames,
+  fixtures,
+  patchQuery,
+  present,
+  type SseEvent,
+  transcriptHost,
+} from "./transcript-host.ts";
 
 // Worker checkouts are fake; the sandbox's synchronous git probe must use the same fake.
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -51,53 +65,6 @@ const allTitled = (frame: readonly Summary[], count: number): boolean =>
 const flash: ModelRef = { provider: "deepseek", modelId: "deepseek-flash" };
 const chat: ModelRef = { provider: "deepseek", modelId: "deepseek-chat" };
 const plain: ModelRef = { provider: "deepseek", modelId: "deepseek-plain" };
-
-/** A host's SSE stream, read frame by frame with data lines joined the way the client joins them. */
-class Frames {
-  #reader: ReadableStreamDefaultReader<Uint8Array>;
-  #decoder = new TextDecoder();
-  #buffer = "";
-
-  constructor(body: ReadableStream<Uint8Array>) {
-    this.#reader = body.getReader();
-  }
-
-  /** Resolve with the first frame a predicate accepts, waiting for chunks while it matches none.
-   * The deadline ends a quiet stream too: the read is raced, never sat in. */
-  async until<T>(accept: (frame: T) => boolean, timeoutMs = 2000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), timeoutMs);
-    });
-    try {
-      for (;;) {
-        const end = this.#buffer.indexOf("\n\n");
-        if (end !== -1) {
-          const frame = this.#buffer.slice(0, end);
-          this.#buffer = this.#buffer.slice(end + 2);
-          const data = frame
-            .split("\n")
-            .filter((line) => line.startsWith("data: "))
-            .map((line) => line.slice("data: ".length))
-            .join("");
-          const parsed = JSON.parse(data) as T;
-          if (accept(parsed)) return parsed;
-          continue;
-        }
-        const chunk = await Promise.race([this.#reader.read(), expired]);
-        if (chunk === undefined) throw new Error("no frame matched before the timeout");
-        if (chunk.done) throw new Error("the stream ended before a frame matched");
-        this.#buffer += this.#decoder.decode(chunk.value, { stream: true });
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  close(): Promise<void> {
-    return this.#reader.cancel();
-  }
-}
 
 describe("host", () => {
   let host: Host;
@@ -146,6 +113,18 @@ describe("host", () => {
     const response = await app.request("/api/conversations/999999");
     expect(response.status).toBe(404);
     expect(await response.text()).toBe("no such conversation");
+    const optIn = await app.request(`/api/conversations/999999${patchQuery}`);
+    expect(optIn.status).toBe(404);
+    expect(await optIn.text()).toBe("no such conversation");
+  });
+
+  test("an explicit unknown transcript format is not a legacy watch", async () => {
+    const id = await startRun("hello");
+    for (const stream of ["", "json-patch-v2"]) {
+      const response = await app.request(`/api/conversations/${id}?stream=${stream}`);
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("unsupported transcript stream format");
+    }
   });
 
   test("new conversation paths resolve to real directories on the host", async () => {
@@ -1217,30 +1196,33 @@ describe("host", () => {
     await list.close();
   });
 
-  test("a stop that lands while its transcript is open is already seen", async () => {
-    const answer = held("hello");
-    faux.setResponses([answer.step]);
-    const list = await openList();
-    const id = await runId("say hello");
-    await answer.asked;
+  test.each(["", patchQuery])(
+    "a stop that lands under a transcript watch (%s) is already seen",
+    async (format) => {
+      const answer = held("hello");
+      faux.setResponses([answer.step]);
+      const list = await openList();
+      const id = await runId("say hello");
+      await answer.asked;
 
-    // The human is looking when the run ends, so no flag ever lands.
-    const transcript = new Frames(
-      (await app.request(`/api/conversations/${id}`)).body as ReadableStream<Uint8Array>,
-    );
-    await transcript.until<Transcript>(({ view }) => view.conversation.id === id);
-    answer.release();
-    const stopped = await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming),
-    );
-    await transcript.close();
-    await list.close();
+      // The human is looking when the run ends, so no flag ever lands.
+      const transcript = new Frames(
+        (await app.request(`/api/conversations/${id}${format}`)).body as ReadableStream<Uint8Array>,
+      );
+      await transcript.until<Transcript>(({ view }) => view.conversation.id === id);
+      answer.release();
+      const stopped = await list.until((frame: readonly Summary[]) =>
+        frame.some((item) => item.id === id && !item.streaming),
+      );
+      await transcript.close();
+      await list.close();
 
-    expect(stopped.find((item) => item.id === id)).toMatchObject({
-      streaming: false,
-      attention: false,
-    });
-  });
+      expect(stopped.find((item) => item.id === id)).toMatchObject({
+        streaming: false,
+        attention: false,
+      });
+    },
+  );
 
   test("a continued conversation flags again when its new run ends", async () => {
     const list = await openList();
@@ -1361,6 +1343,372 @@ describe("host", () => {
     expect(stats?.contextWindow).toBeGreaterThan(0);
     expect(contextTokens).toBeGreaterThan(0);
     await frames.close();
+  });
+
+  test("captures transcript-v1 fixtures from the host", async () => {
+    const { host: fixture, create, frames, observe, commit } = await transcriptHost(faux);
+    try {
+      const id = await create();
+      // Make the footer refresh observable without depending on the checkout running the test.
+      const stats = fixture.stats.bind(fixture);
+      const statsFor = async (view: ConversationView) => {
+        const value = await stats(view);
+        return (view.docs["pi.agent"] as AgentState).model?.modelId === flash.modelId
+          ? { ...value, branch: "fixture" }
+          : value;
+      };
+      vi.spyOn(fixture, "stats").mockImplementation(statsFor);
+      const history = await observe(id);
+      const capture = new CaptureStream(await frames(id));
+      const expected = async () => {
+        const view = history.current();
+        return {
+          view,
+          stats: await statsFor(view),
+          contextTokens: await fixture.contextTokens(id),
+        };
+      };
+      const first = await capture.read("snapshot", await expected());
+      const contract = compile(TranscriptSnapshotV1);
+      const wire = JSON.parse(first.data) as TranscriptSnapshotV1;
+      expect(contract.check({ ...wire, stats: undefined })).toBe(false);
+      expect(contract.check({ ...wire, stats: { ...wire.stats, branch: null } })).toBe(false);
+      expect(contract.check({ ...wire, view: { ...wire.view, before: null } })).toBe(false);
+      expect(
+        contract.check({ ...wire, view: { ...wire.view, conversation: { id: String(id) } } }),
+      ).toBe(false);
+
+      const tool = fauxToolCall("fixture_tool", { path: "test.txt" }, { id: "fixture-call" });
+      await commit(async (tx) => {
+        await tx.appendEntry(id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Check the file", timestamp: 1 }],
+        });
+        await tx.appendEntry(id, {
+          kind: "pi.assistant",
+          model: [fauxAssistantMessage([tool], { stopReason: "toolUse", timestamp: 2 })],
+        });
+        (await tx.doc(LiveDoc, id)).tools = [
+          { callId: tool.id, name: tool.name, status: "running" },
+        ];
+      });
+      await capture.read("patch", await expected());
+      await commit(async (tx) => {
+        const slot = present((await tx.doc(LiveDoc, id)).tools)[0];
+        slot.output = "reading…";
+        slot.details = { "a/~": null, removed: true };
+      });
+      await capture.read("patch", await expected());
+      await commit(async (tx) => {
+        const slot = present((await tx.doc(LiveDoc, id)).tools)[0];
+        slot.output = undefined; // Durable materializes an absent field, not an undefined JSON value.
+        slot.details = { "a/~": [null, "ok"], added: null };
+      });
+      const escaped = await capture.read("patch", await expected());
+      expect(escaped.data).toContain("/a~1~0");
+      expect(JSON.parse(escaped.data)).toContainEqual({
+        op: "remove",
+        path: "/view/docs/pi.live/tools/0/output",
+      });
+      await commit(async (tx) => {
+        await tx.appendEntry(id, {
+          kind: "pi.tool-result",
+          model: [
+            {
+              role: "toolResult",
+              toolCallId: tool.id,
+              toolName: tool.name,
+              content: [fauxText("read test.txt")],
+              details: { "a/~": null },
+              isError: false,
+              timestamp: 2,
+            },
+          ],
+        });
+        delete (await tx.doc(LiveDoc, id)).tools;
+      });
+      await capture.read("patch", await expected());
+      await commit(async (tx) => {
+        (await tx.doc(LiveDoc, id)).generation = { attempt: 1, message: draft("It's") };
+      });
+      await capture.read("patch", await expected());
+      await commit(async (tx) => {
+        present((await tx.doc(LiveDoc, id)).generation).message = draft([
+          fauxText("It's clean."),
+          fauxText("No edits needed."),
+        ]);
+      });
+      await capture.read("patch", await expected());
+      await commit(async (tx) => {
+        await tx.appendEntry(id, {
+          kind: "pi.assistant",
+          model: [draft("It's clean. No edits needed.", "stop")],
+        });
+        delete (await tx.doc(LiveDoc, id)).generation;
+      });
+      const settlement = await capture.read("patch", await expected());
+      expect(settlement.expected).toMatchObject({ view: { docs: { "pi.live": {} } } });
+      expect(JSON.parse(settlement.data)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: "/view/entries" }),
+          expect.objectContaining({ path: "/view/docs/pi.live/generation", op: "remove" }),
+        ]),
+      );
+      await commit((tx) => tx.retireDoc(LiveDoc, id));
+      await capture.read("patch", await expected());
+      const switched = await fixture.setConversationModel(id, chat);
+      expect(switched.model).toEqual(chat);
+      const metadata = await capture.read("patch", await expected());
+      expect(metadata.expected).not.toHaveProperty("stats.branch");
+      expect(JSON.parse(metadata.data)).toContainEqual({
+        op: "replace",
+        path: "/stats",
+        value: await statsFor(history.current()),
+      });
+      await capture.frames.close();
+      history.detach();
+
+      const window = await create();
+      const append = (from: number, to: number) =>
+        commit(async (tx) => {
+          for (let n = from; n < to; n++)
+            await tx.appendEntry(window, {
+              kind: "pi.user",
+              model: [
+                {
+                  role: "user",
+                  content: `line ${n}`,
+                  timestamp: n,
+                },
+              ],
+            });
+        });
+      await append(0, 50);
+      const windowSource = await observe(window);
+      const trim = new CaptureStream(await frames(window));
+      const windowExpected = async (view = windowSource.current()) => ({
+        view,
+        stats: await fixture.stats(view),
+        contextTokens: await fixture.contextTokens(window),
+      });
+      await trim.read("snapshot", await windowExpected());
+      await append(50, 100);
+      expect(windowSource.current().entries).toHaveLength(100);
+      expect(windowSource.current().before).toBeUndefined();
+      await trim.read("patch", await windowExpected());
+      await append(100, 101);
+      expect(windowSource.current().entries).toHaveLength(50);
+      expect(windowSource.current().before).toBeDefined();
+      await trim.read("patch", await windowExpected());
+      await trim.frames.close();
+      windowSource.detach();
+
+      await append(101, 153);
+      const reconnectSource = await observe(window);
+      const reconnect = new CaptureStream(await frames(window));
+      await reconnect.read("snapshot", await windowExpected(reconnectSource.current()));
+      expect(reconnectSource.current().before).toBeGreaterThan(
+        Number(windowSource.current().entries.at(-1)?.id),
+      );
+      await reconnect.frames.close();
+      reconnectSource.detach();
+      await fixtures({
+        "tool-live-settlement": capture.events,
+        "window-trim": trim.events,
+        reconnect: reconnect.events,
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a slow transcript reader gets a fresh snapshot after Durable overflows", async () => {
+    const { host: fixture, create, frames, observe, commit } = await transcriptHost(faux);
+    try {
+      const id = await create();
+      const history = await observe(id);
+      const stats = fixture.stats.bind(fixture);
+      const contextTokens = fixture.contextTokens.bind(fixture);
+      const refresh = vi.spyOn(fixture, "stats");
+      const tokens = vi.spyOn(fixture, "contextTokens");
+      const expected = async () => {
+        const view = history.current();
+        return { view, stats: await stats(view), contextTokens: await contextTokens(id) };
+      };
+      const opening = await expected();
+      // Leave the opening snapshot queued in the response. The next write will wait for a reader.
+      const stream = new CaptureStream(await frames(id));
+      const setDetails = (details: { [key: string]: number }) =>
+        commit(async (tx) => {
+          const live = await tx.doc(LiveDoc, id);
+          if (live.tools === undefined)
+            live.tools = [{ callId: "c1", name: "tool", status: "running" }];
+          live.tools[0].details = details;
+        });
+      await vi.waitFor(() => expect(tokens).toHaveBeenCalledTimes(1));
+      await setDetails({});
+      await vi.waitFor(() => expect(tokens).toHaveBeenCalledTimes(2));
+      const blocked = await expected();
+      // Each commit stays below the document tracker's own replacement threshold.
+      for (let batch = 0; batch < 3; batch++) {
+        await commit(async (tx) => {
+          const details = present((await tx.doc(LiveDoc, id)).tools)[0].details as Record<
+            string,
+            number
+          >;
+          for (let i = batch * 3500; i < (batch + 1) * 3500; i++) details[`key${i}`] = i;
+        });
+      }
+      await setDetails({ newest: 1 });
+      const newest = await expected();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await stream.read("snapshot", opening);
+      await stream.read("patch", blocked);
+      await stream.read("snapshot", newest);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      history.detach();
+      await fixture.close();
+      expect(await stream.frames.next()).toBeUndefined();
+    } finally {
+      // Host.close also handles an already closed Harness.
+      await fixture.close();
+    }
+  });
+
+  test("closing the body or failing the opening send releases the transcript watch", async () => {
+    const { host: fixture, create, frames } = await transcriptHost(faux);
+    try {
+      const id = await create();
+      const watch = vi.spyOn(fixture, "watch");
+      const gate = Promise.withResolvers<Stats>();
+      const stats = vi.spyOn(fixture, "stats").mockReturnValueOnce(gate.promise);
+      const cancel = await frames(id);
+      expect(stats).toHaveBeenCalledTimes(1);
+      await cancel.close();
+      const cancelled = await watch.mock.results[0].value;
+      expect(await cancelled?.closed).toEqual({ kind: "stopped" });
+      gate.resolve({ contextWindow: 1024 });
+
+      const failure = new Error("cannot calculate stats");
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      stats.mockRejectedValueOnce(failure);
+      const failed = await frames(id);
+      expect(await failed.next()).toBeUndefined();
+      expect(errors).toHaveBeenCalledWith(failure);
+      const released = await watch.mock.results[1].value;
+      expect(await released?.closed).toEqual({ kind: "stopped" });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("draft patch bytes do not grow with a settled result", async () => {
+    const { host: fixture, create, frames, observe, commit } = await transcriptHost(faux);
+    const stats = fixture.stats.bind(fixture);
+    const contextTokens = fixture.contextTokens.bind(fixture);
+    let contextMs = 0;
+    let contextReads = 0;
+    vi.spyOn(fixture, "contextTokens").mockImplementation(async (id) => {
+      const start = performance.now();
+      await contextTokens(id);
+      contextMs += performance.now() - start;
+      contextReads++;
+      // Changing the result may change the estimate, so hold it constant in the byte comparison.
+      return 1024;
+    });
+    const bytes = ({ event, data }: SseEvent) =>
+      Buffer.byteLength(`${event === undefined ? "" : `event: ${event}\n`}data: ${data}\n\n`);
+    try {
+      const sample = async (size: number) => {
+        const id = await create();
+        await commit(async (tx) => {
+          const entry = await tx.appendEntry(id, {
+            kind: "pi.tool-result",
+            model: [
+              {
+                role: "toolResult",
+                toolCallId: "c1",
+                toolName: "big",
+                content: [fauxText("x".repeat(size))],
+                isError: false,
+                timestamp: 1,
+              },
+            ],
+          });
+          (await tx.doc(LiveDoc, id)).generation = { attempt: 1, message: draft("Draft") };
+          return entry;
+        });
+        const history = await observe(id);
+        const patch = new CaptureStream(await frames(id));
+        const legacy = await frames(id, "");
+        const expected = async () => ({
+          view: history.current(),
+          stats: await stats(history.current()),
+          contextTokens: 1024,
+        });
+        const read = async (event: "snapshot" | "patch") => {
+          const full = await expected();
+          const encoded = await patch.read(event, full);
+          const old = await legacy.next();
+          if (old === undefined) throw new Error("legacy transcript ended");
+          expect(old.event).toBeUndefined();
+          expect(JSON.parse(old.data)).toEqual(
+            JSON.parse(JSON.stringify(event === "snapshot" ? full : { ...full, stats: undefined })),
+          );
+          return { encoded, bytes: { v1: bytes(encoded), legacy: bytes(old) } };
+        };
+        const opening = (await read("snapshot")).bytes;
+        const before = history.current();
+        const draftLength = 1000;
+        let tick = { v1: 0, legacy: 0 };
+        for (let length = 100; length <= draftLength; length += 100) {
+          await commit(async (tx) => {
+            present((await tx.doc(LiveDoc, id)).generation).message = draft(
+              "Draft".padEnd(length, "."),
+            );
+          });
+          const next = await read("patch");
+          expect(JSON.parse(next.encoded.data)).toEqual([
+            expect.objectContaining({ path: expect.stringContaining("/view/docs/pi.live/") }),
+          ]);
+          tick = next.bytes;
+        }
+        const after = history.current();
+        const iterations = 1000;
+        let start = performance.now();
+        for (let i = 0; i < iterations; i++) JSON.stringify(transcriptPatch(before, after));
+        const patchUs = ((performance.now() - start) * 1000) / iterations;
+        start = performance.now();
+        for (let i = 0; i < iterations; i++) JSON.stringify({ view: after, contextTokens: 1024 });
+        const legacyUs = ((performance.now() - start) * 1000) / iterations;
+        await commit(async (tx) => {
+          await tx.appendEntry(id, { kind: "pi.assistant", model: [draft("Done", "stop")] });
+          delete (await tx.doc(LiveDoc, id)).generation;
+        });
+        const settlement = (await read("patch")).bytes;
+        await patch.frames.close();
+        await legacy.close();
+        history.detach();
+        const reconnect = new CaptureStream(await frames(id));
+        const reconnectLegacy = await frames(id, "");
+        const reopened = {
+          v1: bytes(await reconnect.read("snapshot", await expected())),
+          legacy: bytes(present(await reconnectLegacy.next())),
+        };
+        await reconnect.frames.close();
+        await reconnectLegacy.close();
+        return { opening, tick, settlement, reconnect: reopened, patchUs, legacyUs };
+      };
+      const small = await sample(32);
+      const large = await sample(128 * 1024);
+      expect(large.opening.v1 - small.opening.v1).toBeGreaterThanOrEqual(128 * 1024 - 32);
+      expect(large.tick.v1).toBe(small.tick.v1);
+      expect(large.tick.legacy).toBeGreaterThan(small.tick.legacy);
+      if (process.env.KEY_MEASURE_TRANSCRIPT === "1")
+        console.log({ small, large, contextUsPerRead: (1000 * contextMs) / contextReads });
+    } finally {
+      await fixture.close();
+    }
   });
 
   test("entry pages reach the history behind Durable's bounded view window", async () => {
@@ -1606,3 +1954,19 @@ describe("host", () => {
     return { step, asked: arrived, release };
   }
 });
+
+function draft(
+  content: string | ReturnType<typeof fauxText>[],
+  stopReason: "pending" | "stop" = "pending",
+) {
+  return {
+    role: "assistant" as const,
+    api: "openai-completions" as const,
+    content: typeof content === "string" ? [fauxText(content)] : content,
+    timestamp: 2,
+    stopReason,
+    provider: flash.provider,
+    model: flash.modelId,
+    usage,
+  };
+}

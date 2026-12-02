@@ -18,6 +18,8 @@ import { validator } from "hono/validator";
 import type { Host, Summary } from "./host.ts";
 import { ROLES } from "./models.ts";
 import { THINKING_LEVELS } from "./thinking.ts";
+import { transcriptPatch } from "./transcript-patch.ts";
+import type { TranscriptSnapshotV1 } from "./transcript-wire.ts";
 
 /** A prompt: at least one character that is not whitespace. */
 const Prompt = str({ pattern: "\\S" });
@@ -81,7 +83,7 @@ const EntriesQuery = compile(
 const index = `key host
 
   GET  /api/conversations              transcripts, then changes (SSE)
-  GET  /api/conversations/:id          one transcript window, then changes (SSE)
+  GET  /api/conversations/:id          one transcript window, then changes (SSE; ?stream=json-patch-v1 for snapshot and patch events)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
   POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
   POST /api/cwd                        {path, cwd?} → {cwd}: resolve a real directory on the host
@@ -145,28 +147,56 @@ export function api(host: Host) {
       )
       .get("/api/conversations/:id", async (c) => {
         const id = Number(c.req.param("id"));
+        const format = c.req.query("stream");
+        if (format !== undefined && format !== "json-patch-v1")
+          return c.text(`unsupported transcript stream format: ${format}`, 400);
         const watch = await host.watch(id);
         if (watch === undefined) return c.text("no such conversation", 404);
         return streamSSE(c, async (stream) => {
           stream.onAbort(() => void watch.stop());
-          // The stats answer what only the host knows, and change only when the place or model
-          // does: send them then, never once per transcript frame. Context size changes each frame.
+          let ended = false;
+          const closed = watch.closed.then(() => {
+            ended = true;
+          });
           let statsFor: string | undefined;
-          const send = async (view: ConversationView) => {
+          let sent: (Omit<TranscriptSnapshotV1, "view"> & { view: ConversationView }) | undefined;
+          const send = async (view: ConversationView, reset: boolean) => {
+            const previous = format !== undefined && reset ? undefined : sent;
             const agent = view.docs["pi.agent"] as AgentState | undefined;
             const key = JSON.stringify([agent?.cwd, agent?.model]);
-            const stats = key === statsFor ? undefined : await host.stats(view);
-            statsFor = key;
+            const refresh = previous === undefined || key !== statsFor;
+            const stats = refresh ? await host.stats(view) : previous.stats;
+            if (ended) return;
             const contextTokens = await host.contextTokens(id);
-            await stream.writeSSE({ data: JSON.stringify({ view, stats, contextTokens }) });
+            if (ended) return;
+            const frame = { view, stats, contextTokens };
+            if (format === undefined) {
+              await stream.writeSSE({
+                data: JSON.stringify({ view, stats: refresh ? stats : undefined, contextTokens }),
+              });
+            } else if (previous === undefined) {
+              await stream.writeSSE({ event: "snapshot", data: JSON.stringify(frame) });
+            } else {
+              const ops = transcriptPatch(previous.view, view);
+              if (refresh) ops.push({ op: "replace", path: "/stats", value: stats });
+              if (contextTokens !== previous.contextTokens)
+                ops.push({ op: "replace", path: "/contextTokens", value: contextTokens });
+              if (ops.length === 0) return;
+              await stream.writeSSE({ event: "patch", data: JSON.stringify(ops) });
+            }
+            statsFor = key;
+            sent = frame;
           };
-          await send(watch.value);
-          // The looker may leave before the first frame lands: the abort already stopped the watch.
-          if (stream.aborted) return;
-          watch.start(async (call) => {
-            if (call.kind === "value") await send(call.value);
-          });
-          while (!stream.aborted) await stream.sleep(1000); // keepalive, and the exit on disconnect
+          try {
+            await Promise.race([send(watch.value, true), closed]);
+            if (ended || stream.aborted) return;
+            watch.start(async (call) => {
+              if (call.kind === "value") await send(call.value, call.ops[0]?.[0] === "r");
+            });
+            await closed;
+          } finally {
+            await watch.stop();
+          }
         });
       })
       .post(
