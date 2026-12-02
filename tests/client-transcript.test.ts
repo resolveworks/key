@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { TranscriptReplica } from "../src/client-transcript.ts";
+
+const captures = JSON.parse(
+  readFileSync(new URL("./fixtures/transcript-v1/streams.json", import.meta.url), "utf8"),
+) as Record<string, { event: string; data: string; expected: unknown }[]>;
 
 const frame = {
   view: {
@@ -12,6 +17,13 @@ const frame = {
 };
 
 describe("terminal wire replica", () => {
+  test.each(Object.entries(captures))("replays the host's %s capture", (_, events) => {
+    const replica = new TranscriptReplica();
+    for (const { event, data, expected } of events) {
+      expect(replica.read(event, data)).toEqual(expected);
+    }
+  });
+
   test("patches unknown fields by JSON Pointer without copying settled entries or changing a published frame", () => {
     const replica = new TranscriptReplica();
     const initial = replica.read("snapshot", JSON.stringify(frame));

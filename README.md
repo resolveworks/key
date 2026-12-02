@@ -53,6 +53,12 @@ ways into that host, not owners of the work themselves. The terminal is the
 client I use now; the same architecture leaves room for mobile and automated
 clients, including clients that propose new work.
 
+`GET /api/conversations/:id?stream=json-patch-v1` sends a named SSE `snapshot`, then ordered
+RFC 6902 `patch` batches. A reconnect always starts with a new snapshot; a slow reader may also
+receive a replacement snapshot. The [v1 schema](src/transcript-wire.ts) defines the document,
+and the [host captures](tests/fixtures/transcript-v1/) show how to replay it. Omit `stream` for
+legacy data-only snapshots. Upgrade the host before upgrading the terminal client.
+
 The implementation will keep changing. The direction is a harness that remains
 mine to optimize and direct.
 

@@ -28,10 +28,4 @@ KEY_REFRESH_TRANSCRIPT_FIXTURES=1 pnpm exec vitest run tests/host.test.ts -t 'ca
 pnpm exec biome format --write tests/fixtures/transcript-v1/streams.json
 ```
 
-Large-result and backpressure workloads run in `tests/host.test.ts` rather than storing their
-large intermediate frames here. To print the local draft-encoding measurements (SSE bytes and
-separate encoding/context-read timings):
-
-```sh
-KEY_MEASURE_TRANSCRIPT=1 pnpm exec vitest run tests/host.test.ts -t 'draft patch bytes'
-```
+The large-result and backpressure cases in `tests/host.test.ts` don't store their frames here.

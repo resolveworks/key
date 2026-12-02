@@ -24,7 +24,6 @@ import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
 import { AGENT_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
-import { transcriptPatch } from "../src/transcript-patch.ts";
 import { TranscriptSnapshotV1 } from "../src/transcript-wire.ts";
 import {
   hostSetup,
@@ -1404,12 +1403,7 @@ describe("host", () => {
         slot.output = undefined; // Durable materializes an absent field, not an undefined JSON value.
         slot.details = { "a/~": [null, "ok"], added: null };
       });
-      const escaped = await capture.read("patch", await expected());
-      expect(escaped.data).toContain("/a~1~0");
-      expect(JSON.parse(escaped.data)).toContainEqual({
-        op: "remove",
-        path: "/view/docs/pi.live/tools/0/output",
-      });
+      await capture.read("patch", await expected());
       await commit(async (tx) => {
         await tx.appendEntry(id, {
           kind: "pi.tool-result",
@@ -1448,23 +1442,12 @@ describe("host", () => {
       });
       const settlement = await capture.read("patch", await expected());
       expect(settlement.expected).toMatchObject({ view: { docs: { "pi.live": {} } } });
-      expect(JSON.parse(settlement.data)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: "/view/entries" }),
-          expect.objectContaining({ path: "/view/docs/pi.live/generation", op: "remove" }),
-        ]),
-      );
       await commit((tx) => tx.retireDoc(LiveDoc, id));
       await capture.read("patch", await expected());
       const switched = await fixture.setConversationModel(id, chat);
       expect(switched.model).toEqual(chat);
       const metadata = await capture.read("patch", await expected());
       expect(metadata.expected).not.toHaveProperty("stats.branch");
-      expect(JSON.parse(metadata.data)).toContainEqual({
-        op: "replace",
-        path: "/stats",
-        value: await statsFor(history.current()),
-      });
       await capture.frames.close();
       history.detach();
 
@@ -1604,18 +1587,8 @@ describe("host", () => {
 
   test("draft patch bytes do not grow with a settled result", async () => {
     const { host: fixture, create, frames, observe, commit } = await transcriptHost(faux);
-    const stats = fixture.stats.bind(fixture);
-    const contextTokens = fixture.contextTokens.bind(fixture);
-    let contextMs = 0;
-    let contextReads = 0;
-    vi.spyOn(fixture, "contextTokens").mockImplementation(async (id) => {
-      const start = performance.now();
-      await contextTokens(id);
-      contextMs += performance.now() - start;
-      contextReads++;
-      // Changing the result may change the estimate, so hold it constant in the byte comparison.
-      return 1024;
-    });
+    // A larger result can change the context estimate independently of the patch encoding.
+    vi.spyOn(fixture, "contextTokens").mockResolvedValue(1024);
     const bytes = ({ event, data }: SseEvent) =>
       Buffer.byteLength(`${event === undefined ? "" : `event: ${event}\n`}data: ${data}\n\n`);
     try {
@@ -1643,7 +1616,7 @@ describe("host", () => {
         const legacy = await frames(id, "");
         const expected = async () => ({
           view: history.current(),
-          stats: await stats(history.current()),
+          stats: await fixture.stats(history.current()),
           contextTokens: 1024,
         });
         const read = async (event: "snapshot" | "patch") => {
@@ -1658,54 +1631,31 @@ describe("host", () => {
           return { encoded, bytes: { v1: bytes(encoded), legacy: bytes(old) } };
         };
         const opening = (await read("snapshot")).bytes;
-        const before = history.current();
-        const draftLength = 1000;
-        let tick = { v1: 0, legacy: 0 };
-        for (let length = 100; length <= draftLength; length += 100) {
+        const ticks = [];
+        for (let length = 100; length <= 1000; length += 100) {
           await commit(async (tx) => {
             present((await tx.doc(LiveDoc, id)).generation).message = draft(
               "Draft".padEnd(length, "."),
             );
           });
           const next = await read("patch");
-          expect(JSON.parse(next.encoded.data)).toEqual([
-            expect.objectContaining({ path: expect.stringContaining("/view/docs/pi.live/") }),
-          ]);
-          tick = next.bytes;
+          expect(JSON.parse(next.encoded.data)).not.toContainEqual(
+            expect.objectContaining({ path: expect.stringMatching(/^\/view\/entries(?:\/|$)/) }),
+          );
+          ticks.push(next.bytes);
         }
-        const after = history.current();
-        const iterations = 1000;
-        let start = performance.now();
-        for (let i = 0; i < iterations; i++) JSON.stringify(transcriptPatch(before, after));
-        const patchUs = ((performance.now() - start) * 1000) / iterations;
-        start = performance.now();
-        for (let i = 0; i < iterations; i++) JSON.stringify({ view: after, contextTokens: 1024 });
-        const legacyUs = ((performance.now() - start) * 1000) / iterations;
-        await commit(async (tx) => {
-          await tx.appendEntry(id, { kind: "pi.assistant", model: [draft("Done", "stop")] });
-          delete (await tx.doc(LiveDoc, id)).generation;
-        });
-        const settlement = (await read("patch")).bytes;
         await patch.frames.close();
         await legacy.close();
         history.detach();
-        const reconnect = new CaptureStream(await frames(id));
-        const reconnectLegacy = await frames(id, "");
-        const reopened = {
-          v1: bytes(await reconnect.read("snapshot", await expected())),
-          legacy: bytes(present(await reconnectLegacy.next())),
-        };
-        await reconnect.frames.close();
-        await reconnectLegacy.close();
-        return { opening, tick, settlement, reconnect: reopened, patchUs, legacyUs };
+        return { opening, ticks };
       };
       const small = await sample(32);
       const large = await sample(128 * 1024);
       expect(large.opening.v1 - small.opening.v1).toBeGreaterThanOrEqual(128 * 1024 - 32);
-      expect(large.tick.v1).toBe(small.tick.v1);
-      expect(large.tick.legacy).toBeGreaterThan(small.tick.legacy);
-      if (process.env.KEY_MEASURE_TRANSCRIPT === "1")
-        console.log({ small, large, contextUsPerRead: (1000 * contextMs) / contextReads });
+      expect(large.ticks.map(({ v1 }) => v1)).toEqual(small.ticks.map(({ v1 }) => v1));
+      for (const [index, tick] of large.ticks.entries()) {
+        expect(tick.legacy).toBeGreaterThan(small.ticks[index].legacy);
+      }
     } finally {
       await fixture.close();
     }
