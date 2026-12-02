@@ -397,9 +397,9 @@ describe("delegation models", () => {
     faux.setResponses([step, step, step, step]);
 
     const { conversation } = await completed(harness, "kick off");
-    const rejected = (await entries(harness, conversation)).find(
-      (entry) => entry.kind === "pi.tool-result" && entry.model?.[0]?.role === "toolResult",
-    )?.model?.[0];
+    const rejected = (await entries(harness, conversation))
+      .flatMap((entry) => entry.model ?? [])
+      .find((message) => message.role === "toolResult" && message.isError);
 
     expect(JSON.stringify(rejected)).toContain("no model for role worker");
     const children = await childConversations(harness);
