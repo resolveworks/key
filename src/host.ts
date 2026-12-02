@@ -323,15 +323,15 @@ export class Host {
       const conversationId = id as ConversationId;
       const current = await this.#conversationModels(tx, conversationId);
       assertInScope(current.scope, ref);
-      const roles = options.saveDefault === true ? await tx.doc(RoleModelsDoc) : undefined;
-      const saved = roles === undefined ? undefined : assertRoleModel(current.role, roles);
-      if (saved !== undefined) assertInScope(saved.scope, ref);
       const thinkingLevel = clampThinkingLevel(
         this.#model(ref),
         await this.#thinkingFor(tx, current.role),
       );
       await configure(tx, conversationId, { model: { ...ref }, thinkingLevel });
-      if (roles !== undefined && saved !== undefined) {
+      if (options.saveDefault === true) {
+        const roles = await tx.doc(RoleModelsDoc);
+        const saved = assertRoleModel(current.role, roles);
+        assertInScope(saved.scope, ref);
         roles[current.role] = {
           scope: saved.scope.map((member) => ({ ...member })),
           default: { ...ref },
@@ -346,10 +346,12 @@ export class Host {
     id: number,
     direction: "forward" | "backward",
   ): Promise<{ model: ModelRef; thinkingLevel: ModelThinkingLevel }> {
+    const catalog = await this.#catalog();
     return this.#harness.commit(async (tx) => {
       const conversationId = id as ConversationId;
       const current = await this.#conversationModels(tx, conversationId);
       const next = nextInScope(current.scope, current.model, direction);
+      this.#requireAvailable(catalog, next);
       const thinkingLevel = clampThinkingLevel(
         this.#model(next),
         await this.#thinkingFor(tx, current.role),

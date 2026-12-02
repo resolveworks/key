@@ -496,15 +496,20 @@ describe("host", () => {
     expect(await tolerant.json()).toEqual({ scope: [flash, knownUnavailable] });
   });
 
-  test("cycling does not skip a scoped model whose provider is not configured", async () => {
+  test("cycling to a scoped model whose provider is not configured fails without moving", async () => {
     const groq: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
     await setRole("root", [flash, groq], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
 
-    expect(await (await cycleModel(id, "forward")).json()).toMatchObject({ model: groq });
-    expect(await conversationModelsOf(id)).toMatchObject({ model: groq });
-    expect(await (await cycleModel(id, "forward")).json()).toMatchObject({ model: flash });
+    const failed = await cycleModel(id, "forward");
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain("model groq/openai/gpt-oss-20b is not available");
+    expect(await conversationModelsOf(id)).toEqual({
+      role: "root",
+      model: flash,
+      scope: [flash, groq],
+    });
   });
 
   test("switching models clamps to the role's thinking target and restores it on the way back", async () => {
