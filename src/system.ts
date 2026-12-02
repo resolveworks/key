@@ -193,44 +193,6 @@ async function availableModels(models: Models): Promise<ReadonlySet<string>> {
 }
 
 function subagentTools(git: Git) {
-  async function configureChild(
-    tx: Tx,
-    conversation: ConversationId,
-    models: Models,
-    role: Role,
-    selection: DelegationModel,
-    cwd: string | undefined,
-    instructions: string,
-  ): Promise<void> {
-    const { ref, scope } = selection;
-    const model = models.getModel(ref.provider, ref.modelId);
-    if (model === undefined) throw new Error(`${role}: unknown model ${modelName(ref)}`);
-    const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
-    await configure(tx, conversation, {
-      cwd,
-      model: ref,
-      thinkingLevel: clampThinkingLevel(model, level),
-      instructions,
-      tools: { remove: [DelegateImplementation, DelegateResearch] },
-    });
-    (await tx.doc(ModelScopeDoc, conversation)).scope = [...scope];
-  }
-
-  async function createChild(
-    tx: Tx,
-    api: ToolExecutionApi,
-    cwd: string | undefined,
-    instructions: string,
-    role: Role,
-    selection: DelegationModel,
-  ): Promise<ConversationId> {
-    const created = await tx.createConversation({
-      ownership: { kind: "task", taskId: api.taskId },
-    });
-    await configureChild(tx, created.id, api.models, role, selection, cwd, instructions);
-    return created.id;
-  }
-
   /** The call's child, when a replay already created it. */
   async function existingChild(
     api: ToolExecutionApi,
@@ -255,7 +217,22 @@ function subagentTools(git: Git) {
       // A replay's child keeps the model and scope it was created with, before any role is read.
       const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
       if (existing !== undefined) return existing.id;
-      return createChild(tx, api, cwd, instructions, role, await select(tx));
+      const { ref, scope } = await select(tx);
+      const model = api.models.getModel(ref.provider, ref.modelId);
+      if (model === undefined) throw new Error(`${role}: unknown model ${modelName(ref)}`);
+      const created = await tx.createConversation({
+        ownership: { kind: "task", taskId: api.taskId },
+      });
+      const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
+      await configure(tx, created.id, {
+        cwd,
+        model: ref,
+        thinkingLevel: clampThinkingLevel(model, level),
+        instructions,
+        tools: { remove: [DelegateImplementation, DelegateResearch] },
+      });
+      (await tx.doc(ModelScopeDoc, created.id)).scope = [...scope];
+      return created.id;
     }, context);
   }
 
