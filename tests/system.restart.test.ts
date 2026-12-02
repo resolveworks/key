@@ -2,14 +2,16 @@
 // first one left, and nothing it already committed happens twice.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, FauxResponseStep } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ConversationRecord, Harness } from "@earendil-works/pi-durable";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { AgentDoc, type ConversationRecord, type Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelScopeDoc, RoleModelsDoc } from "../src/models.ts";
 import { FakeEnv } from "./git.ts";
 import {
   entries,
   type KeySetup,
   keySetup,
+  MODEL,
   openKey,
   ReopenableStorage,
   requestText,
@@ -60,6 +62,60 @@ function delegate(name: string, prompt: string, callId: string): AssistantMessag
 }
 
 describe("restart", () => {
+  it("keeps the model and scope an existing child was created with", async () => {
+    const setup = keySetup(
+      fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2", reasoning: true }] }),
+    );
+    const env = new FakeEnv();
+    const storage = new ReopenableStorage();
+    const first = await openKey(storage, setup, env);
+    opened.push(first);
+    const alternate = { provider: "faux", modelId: "faux-2" } as const;
+
+    const busy = unanswered();
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("integrated after restart")
+        : delegate("kid", "do the work", "call-kid");
+    const step = route(parent, { "do the work": busy.step });
+    setup.faux.setResponses([step, step, step]);
+
+    const { submission, conversation: parentId } = await run(first, "split the work");
+    await busy.reached;
+    const [child] = await childConversations(first);
+    expect(child).toBeDefined();
+    const childId = child.id;
+
+    const second = await restart(storage, first, setup, env);
+    opened.push(second);
+    // The role moves on after the child was created; the child keeps its creation snapshot.
+    await second.commit(async (tx) => {
+      (await tx.doc(RoleModelsDoc)).worker = { scope: [alternate], default: alternate };
+    }, context);
+    const finish: FauxResponseStep = (request) => {
+      if (requestText(request.messages).includes("do the work"))
+        return fauxAssistantMessage("child done");
+      if (request.messages.some((message) => message.role === "toolResult"))
+        return fauxAssistantMessage("integrated after restart");
+      throw new Error("restart: the parent asked again instead of resuming its tool call");
+    };
+    setup.faux.setResponses([finish, finish, finish]);
+    second.resume();
+    const resumed = await second.submission(submission.id, context);
+    if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
+    expect((await resumed.wait(context)).status).toBe("done");
+
+    expect((await second.snapshot(RoleModelsDoc, context))?.worker).toEqual({
+      scope: [alternate],
+      default: alternate,
+    });
+    expect((await second.snapshot(AgentDoc, childId, context))?.model).toEqual(MODEL);
+    expect(await second.snapshot(ModelScopeDoc, childId, context)).toEqual({ scope: [MODEL] });
+    const childTranscript = await entries(second, childId);
+    expect(JSON.stringify(childTranscript)).toContain("child done");
+    expect(JSON.stringify(await entries(second, parentId))).toContain("integrated after restart");
+  });
+
   it("a direct submission resumes in the same conversation", async () => {
     const setup = keySetup();
     const env = new FakeEnv();

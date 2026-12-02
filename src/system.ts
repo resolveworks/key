@@ -9,6 +9,7 @@ import {
   configure,
   defineExtension,
   defineTool,
+  type ModelRef,
   section,
   type TaskId,
   type ToolExecutionApi,
@@ -16,9 +17,16 @@ import {
   type ToolTaskInput,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 import { answer, type Git } from "./git.ts";
-import { ModelDefaultsDoc } from "./models.ts";
+import {
+  assertRoleModel,
+  ModelScopeDoc,
+  modelName,
+  type Role,
+  type RoleModels,
+  RoleModelsDoc,
+} from "./models.ts";
 import { RECALL } from "./recall.ts";
 import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
 import { ensureWorker, retireWorker, WORKER_NAME, workerBranch } from "./worker.ts";
@@ -144,27 +152,55 @@ async function answerOfRun(
   return contentText(message.content, "");
 }
 
+/** The model a delegation runs: the role's configured default, or a requested member of its scope. */
+function delegationModel(
+  role: Role,
+  models: RoleModels,
+  requested: string | undefined,
+): { readonly ref: ModelRef; readonly scope: readonly ModelRef[] } {
+  const configured = assertRoleModel(role, models);
+  if (requested === undefined) return { ref: configured.default, scope: configured.scope };
+  const ref = configured.scope.find((member) => modelName(member) === requested);
+  if (ref === undefined) throw new Error(`${role}: ${requested} is not in the model scope`);
+  return { ref, scope: configured.scope };
+}
+
+/** Resolve a delegation before external setup, so a bad model creates no worktree or child. */
+async function validateDelegation(
+  api: ToolExecutionApi,
+  context: Context,
+  role: Role,
+  requested: string | undefined,
+): Promise<void> {
+  await api.commit(async (tx) => {
+    const { ref } = delegationModel(role, await tx.doc(RoleModelsDoc), requested);
+    if (api.models.getModel(ref.provider, ref.modelId) === undefined)
+      throw new Error(`${role}: unknown model ${modelName(ref)}`);
+  }, context);
+}
+
 function subagentTools(git: Git) {
   async function configureChild(
     tx: Tx,
     conversation: ConversationId,
     models: Models,
+    role: Role,
+    requested: string | undefined,
     cwd: string | undefined,
     instructions: string,
   ): Promise<void> {
-    const child = (await tx.doc(ModelDefaultsDoc)).child;
-    if (child === undefined) throw new Error("child: no model default: set one with /model");
-    const model = models.getModel(child.provider, child.modelId);
-    if (model === undefined)
-      throw new Error(`child: unknown model ${child.provider}/${child.modelId}`);
+    const { ref, scope } = delegationModel(role, await tx.doc(RoleModelsDoc), requested);
+    const model = models.getModel(ref.provider, ref.modelId);
+    if (model === undefined) throw new Error(`${role}: unknown model ${modelName(ref)}`);
     const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
     await configure(tx, conversation, {
       cwd,
-      model: child,
+      model: ref,
       thinkingLevel: clampThinkingLevel(model, level),
       instructions,
       tools: { remove: [DelegateImplementation, DelegateResearch] },
     });
+    (await tx.doc(ModelScopeDoc, conversation)).scope = [...scope];
   }
 
   /** The call's child, when a replay already created it. */
@@ -184,14 +220,17 @@ function subagentTools(git: Git) {
     context: Context,
     cwd: string | undefined,
     instructions: string,
+    role: Role,
+    requested: string | undefined,
   ): Promise<ConversationId> {
     return api.commit(async (tx) => {
+      // A replay's child keeps the model and scope it was created with, before any role is read.
       const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
       if (existing !== undefined) return existing.id;
       const created = await tx.createConversation({
         ownership: { kind: "task", taskId: api.taskId },
       });
-      await configureChild(tx, created.id, api.models, cwd, instructions);
+      await configureChild(tx, created.id, api.models, role, requested, cwd, instructions);
       return created.id;
     }, context);
   }
@@ -209,13 +248,20 @@ function subagentTools(git: Git) {
         description:
           "The task only: goal, context specific to this assignment, scope or file ownership, success criteria, and required verification. The worker's project context is already in its system prompt; do not restate it. The worker commits its changes.",
       }),
+      model: opt(
+        str({
+          description:
+            "A worker-scope model as provider/model-id; omit it to use the configured worker default.",
+        }),
+      ),
     }),
     replay: "safe",
-    execute: async ({ prompt, name }, api, context) => {
+    execute: async ({ prompt, name, model }, api, context) => {
       const repo = (await api.agent(context)).cwd;
       if (repo === undefined)
         throw new Error("delegate_implementation: no cwd to make a worktree from");
       const existing = await existingChild(api, context);
+      if (existing === undefined) await validateDelegation(api, context, "worker", model);
       // A replay after retirement must not cut the checkout again: its child already answered.
       const worktree =
         existing === undefined
@@ -226,7 +272,14 @@ function subagentTools(git: Git) {
             );
       if (worktree === undefined)
         throw new Error(`delegate_implementation: worker ${name} has no checkout`);
-      const child = await childConversation(api, context, worktree, WORKER_INSTRUCTIONS);
+      const child = await childConversation(
+        api,
+        context,
+        worktree,
+        WORKER_INSTRUCTIONS,
+        "worker",
+        model,
+      );
       await api.details({ conversationId: child }, context);
       const report = await answerOfRun(
         await api.conversation(child, context),
@@ -258,11 +311,24 @@ function subagentTools(git: Git) {
         description:
           "The task only: context specific to this assignment, question, relevant sources or scope, exact findings required, and success criteria. The researcher's project context is already in its system prompt; do not restate it. Research only; no code changes.",
       }),
+      model: opt(
+        str({
+          description:
+            "A researcher-scope model as provider/model-id; omit it to use the configured researcher default.",
+        }),
+      ),
     }),
     replay: "safe",
-    execute: async ({ prompt }, api, context) => {
+    execute: async ({ prompt, model }, api, context) => {
       const cwd = (await api.agent(context)).cwd;
-      const child = await childConversation(api, context, cwd, RESEARCHER_INSTRUCTIONS);
+      const child = await childConversation(
+        api,
+        context,
+        cwd,
+        RESEARCHER_INSTRUCTIONS,
+        "researcher",
+        model,
+      );
       await api.details({ conversationId: child }, context);
       const report = await answerOfRun(
         await api.conversation(child, context),
@@ -281,6 +347,21 @@ function subagentTools(git: Git) {
   return { DelegateImplementation, DelegateResearch };
 }
 
+/** What a request states about delegation models: each role's scope and default, or that it is absent. */
+function delegationModels(models: RoleModels): string {
+  const line = (role: "worker" | "researcher"): string => {
+    if (models[role] === undefined) return `${role}: not configured`;
+    const configured = assertRoleModel(role, models);
+    const scope = configured.scope.map(modelName).join(", ");
+    return `${role}: ${scope} (default ${modelName(configured.default)})`;
+  };
+  return [
+    "Omit model to use the role default; specify model only when another scoped model better fits the task.",
+    line("worker"),
+    line("researcher"),
+  ].join("\n");
+}
+
 /** The host's system: regular conversations, with foreground subagents at their calls. */
 export const keySystem = (git: Git) => {
   const { DelegateImplementation, DelegateResearch } = subagentTools(git);
@@ -294,6 +375,11 @@ export const keySystem = (git: Git) => {
       ),
       section("workspace", (input) => workspace(git, input.agent.cwd)),
       section("recall", () => RECALL),
+      section("delegation_models", async (input, context) => {
+        const models =
+          (await input.read.snapshot(RoleModelsDoc, context)) ?? RoleModelsDoc.definition.initial();
+        return delegationModels(models);
+      }),
     ],
     tools: [DelegateImplementation, DelegateResearch],
   });

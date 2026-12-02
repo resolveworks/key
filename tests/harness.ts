@@ -32,7 +32,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
-import { ModelDefaultsDoc } from "../src/models.ts";
+import { ModelScopeDoc, ROLES, RoleModelsDoc } from "../src/models.ts";
 import { keySystem } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
@@ -57,8 +57,7 @@ export type KeySetup = {
   readonly registry: Registry;
 };
 
-export function keySetup(): KeySetup {
-  const faux = fauxProvider();
+export function keySetup(faux: FauxProviderHandle = fauxProvider()): KeySetup {
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
@@ -84,9 +83,11 @@ export async function openKey(
     },
     context,
   );
-  // Every foreground child runs the faux model, as a host whose defaults are set does.
+  // Every foreground child runs the faux model, as a host whose role models are set does.
   await harness.commit(async (tx) => {
-    (await tx.doc(ModelDefaultsDoc)).child = { ...MODEL };
+    const roles = await tx.doc(RoleModelsDoc);
+    roles.worker = { scope: [{ ...MODEL }], default: { ...MODEL } };
+    roles.researcher = { scope: [{ ...MODEL }], default: { ...MODEL } };
   }, context);
   return harness;
 }
@@ -101,9 +102,6 @@ export class ReopenableStorage extends MemoryStorage {
 
 /** A host's sandbox: these tests never run the daemon, so it declares nothing. */
 const sandbox = { mount: [], env: {} };
-
-/** The model a host test sets as both defaults: the faux provider's reasoning model. */
-const flash = { provider: "deepseek", modelId: "deepseek-flash" } as const;
 
 /** What one host process runs on: the models it serves and the storage it keeps. */
 export type HostSetup = {
@@ -122,7 +120,7 @@ export function hostSetup(
   return { models, storage };
 }
 
-/** Open one host process on no port over its setup's storage; `defaults` sets both model defaults
+/** Open one host process on no port over its setup's storage; `defaults` sets every role's models
  * before it serves. Closing it and opening another on the same setup is a restart. */
 export async function openHost(
   setup: HostSetup,
@@ -138,8 +136,8 @@ export async function openHost(
   });
   await host.open();
   if (options.defaults ?? true) {
-    await host.setModelDefault("conversation", flash);
-    await host.setModelDefault("child", flash);
+    for (const role of ROLES)
+      await host.setRoleModels(role, { scope: [{ ...MODEL }], default: { ...MODEL } });
   }
   return host;
 }
@@ -151,7 +149,13 @@ export async function run(
   prompt: string,
 ): Promise<{ readonly submission: Submission; readonly conversation: ConversationId }> {
   const conversation = await harness.createConversation(
-    { ownership: { kind: "ownerless" }, agent: { model: MODEL, cwd: REPO } },
+    {
+      ownership: { kind: "ownerless" },
+      agent: { model: MODEL, cwd: REPO },
+      init: async (tx, id) => {
+        (await tx.doc(ModelScopeDoc, id)).scope = [{ ...MODEL }];
+      },
+    },
     context,
   );
   const submission = await conversation.submit({ type: "input", content: prompt }, context);
