@@ -11,6 +11,7 @@ import {
   type ConversationView,
   type Cursor,
   type EntryRecord,
+  type ModelRef,
   type Page,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
@@ -28,6 +29,7 @@ import {
   Spacer,
   setKeybindings,
   Text,
+  type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
@@ -42,6 +44,14 @@ import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
+import {
+  assertRoleModel,
+  type ModelInfo,
+  modelKey,
+  modelName,
+  nextInScope,
+  type RoleModels,
+} from "./models.ts";
 import { provider } from "./prompt.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
@@ -60,10 +70,22 @@ export const keybinds: KeybindingsConfig = {
   "tui.select.cancel": ["escape"],
 };
 
-/** A fresh trajectory runs where `/new` named it — by default where the conversation before it ran. */
-type View =
-  | { readonly kind: "new"; readonly cwd?: string }
-  | { readonly kind: "transcript"; readonly id: number };
+/** A fresh trajectory runs where `/new` named it — by default where the conversation before it ran —
+ * with the model and scope its next run may choose, until `/new` resets them. */
+type Fresh = {
+  readonly kind: "new";
+  readonly cwd?: string;
+  readonly model?: ModelRef;
+  readonly scope?: readonly ModelRef[];
+};
+
+type View = Fresh | { readonly kind: "transcript"; readonly id: number };
+
+/** The available catalog and each role's stored models, as `/model` reads them. */
+type ModelSettings = {
+  readonly roles: RoleModels;
+  readonly models: readonly ModelInfo[];
+};
 
 /** What the screen shows: one view, or an overlay covering the view it left — escape
  * returns there, draft intact. */
@@ -79,14 +101,21 @@ type Name = "new" | number;
 
 const nameOf = (view: View): Name => (view.kind === "new" ? "new" : view.id);
 
-export async function open(base: string): Promise<void> {
+/** What a running client hands its owner: one way to leave without the terminal's exit. */
+export type ClientSession = { close(): void };
+
+export async function open(
+  base: string,
+  tui: TUI = new TuiMainScreen(new ProcessTerminal()),
+): Promise<ClientSession> {
   setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, keybinds));
-  const tui = new TuiMainScreen(new ProcessTerminal());
   const client = hc<ReturnType<typeof api>>(base);
 
   // All client state; every change flows through `render`, which derives the whole screen from it.
   /** The composer: retargeted by `/new`; a place in the ring only while its draft has text. */
-  let composer: View = { kind: "new" };
+  let composer: Fresh = { kind: "new" };
+  /** `/new` starts a new pending choice; a change of this epoch invalidates queued model steps. */
+  let composerEpoch = 0;
   let mode: Mode = { kind: "view", view: composer };
   /** Every view's unsent text; a swap exchanges them, so a draft never follows its typist. */
   const drafts = new Map<Name, string>();
@@ -251,7 +280,7 @@ export async function open(base: string): Promise<void> {
           ? "new trajectory · choose a directory with /new <path>"
           : "new trajectory · type to start";
       show([new Text(style.dim(instruction), 0, 0)]);
-      footer.show(mode.view.cwd);
+      footer.show(mode.view.cwd, mode.view.model);
     } else {
       const id = mode.view.id;
       showPrompt();
@@ -302,32 +331,119 @@ export async function open(base: string): Promise<void> {
     }
   };
 
-  /** The picker's enter sets the default its header names and stays open, so one `/model` can
-   * set both; escape returns to `back`. */
-  const showModels = async (target: Target, back: View): Promise<void> => {
-    await overlay(back, async () => {
-      const response = await call(() => client.api.models.$get());
-      const { models, defaults } = await response.json();
-      const picker = new ModelPicker(
-        tui,
-        models,
-        defaults,
-        target,
-        async (chosen, model) => {
-          try {
-            await call(() =>
-              client.api.models.defaults.$post({
-                json: { target: chosen, provider: model.provider, modelId: model.id },
-              }),
-            );
-            picker.setDefault(chosen, model);
-          } catch (error) {
-            fail(error);
-          }
-        },
-        () => swap(back),
+  /** The catalog and the stored roles, read fresh whenever a model choice needs them. */
+  const readSettings = async (): Promise<ModelSettings> => {
+    const response = await call(() => client.api.models.$get());
+    return await response.json();
+  };
+
+  /** Resolve the scope's refs to catalog entries in the order it gives them. A ref the available
+   * catalog does not know is a failure, never a row to hide. */
+  const scopedModels = (settings: ModelSettings, scope: readonly ModelRef[]): ModelInfo[] =>
+    scope.map((ref) => {
+      const found = settings.models.find(
+        (model) => modelKey({ provider: model.provider, modelId: model.id }) === modelKey(ref),
       );
-      return picker;
+      if (found === undefined) throw new Error(`model ${modelName(ref)} is not available`);
+      return found;
+    });
+
+  /** A fresh trajectory's next run: its pending choices, else the root role's seed. */
+  const freshModels = (
+    view: Fresh,
+    settings: ModelSettings,
+  ): {
+    readonly models: ModelInfo[];
+    readonly scope: readonly ModelRef[];
+    readonly model: ModelRef;
+    readonly default: ModelRef;
+  } => {
+    const configured = assertRoleModel("root", settings.roles);
+    const scope = view.scope ?? configured.scope;
+    const model = view.model ?? configured.default;
+    return {
+      models: scopedModels(settings, scope),
+      scope,
+      model,
+      default: configured.default,
+    };
+  };
+
+  /** Change the composer without moving the screen: the view that shows it keeps showing it. */
+  const updateComposer = (next: Fresh): void => {
+    const previous = composer;
+    composer = next;
+    if (mode.kind === "view" && mode.view === previous) mode = { ...mode, view: next };
+    else if (mode.kind === "overlay" && mode.back === previous) mode = { ...mode, back: next };
+    else if (mode.kind === "list" && mode.back === previous) mode = { ...mode, back: next };
+  };
+
+  /** Close an overlay onto the view it covered; the composer may have resolved its cwd meanwhile. */
+  const closeTo = (back: View): View => (back.kind === "new" ? composer : back);
+
+  const chooseConversation = async (
+    back: View & { readonly kind: "transcript" },
+    chosen: ModelInfo,
+    saveDefault: boolean,
+  ): Promise<void> => {
+    try {
+      await call(() =>
+        client.api.conversations[":id"].model.$post({
+          param: { id: String(back.id) },
+          json: { provider: chosen.provider, modelId: chosen.id, saveDefault },
+        }),
+      );
+      swap(back);
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  const chooseFresh = async (chosen: ModelInfo, saveDefault: boolean): Promise<void> => {
+    const ref = { provider: chosen.provider, modelId: chosen.id };
+    try {
+      if (saveDefault)
+        await call(() => client.api.models.roles.default.$post({ json: { role: "root", ...ref } }));
+      const next = { ...composer, model: ref };
+      updateComposer(next);
+      swap(next);
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  /** The scope's available models, current selection, and role default — for the open transcript,
+   * or for the fresh composer's pending choice. Enter switches; Ctrl+S saves the role default too. */
+  const showModels = async (back: View): Promise<void> => {
+    if (back.kind === "new") {
+      await overlay(back, async () => {
+        const settings = await readSettings();
+        const effective = freshModels(back, settings);
+        return new ModelPicker(tui, {
+          models: effective.models,
+          current: effective.model,
+          role: "root",
+          default: effective.default,
+          onSelect: (chosen, saveDefault) => void chooseFresh(chosen, saveDefault),
+          onCancel: () => swap(closeTo(back)),
+        });
+      });
+      return;
+    }
+    await overlay(back, async () => {
+      const settings = await readSettings();
+      const response = await call(() =>
+        client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
+      );
+      const current = await response.json();
+      return new ModelPicker(tui, {
+        models: scopedModels(settings, current.scope),
+        current: current.model,
+        role: current.role,
+        default: settings.roles[current.role]?.default,
+        onSelect: (chosen, saveDefault) => void chooseConversation(back, chosen, saveDefault),
+        onCancel: () => swap(back),
+      });
     });
   };
 
@@ -486,7 +602,16 @@ export async function open(base: string): Promise<void> {
         );
       } else {
         const cwd = freshCwd(undefined, from.cwd);
-        const response = await call(() => client.api.run.$post({ json: { prompt: value, cwd } }));
+        const response = await call(() =>
+          client.api.run.$post({
+            json: {
+              prompt: value,
+              cwd,
+              ...(from.model === undefined ? {} : { model: from.model }),
+              ...(from.scope === undefined ? {} : { scope: from.scope.map((ref) => ({ ...ref })) }),
+            },
+          }),
+        );
         opened = (await response.json()).conversation;
       }
       // Spent in the editor too, but only when it still shows the view that sent.
@@ -542,7 +667,8 @@ export async function open(base: string): Promise<void> {
       const cwd = leaving();
       const path = freshCwd(named, cwd);
       const response = await call(() => client.api.cwd.$post({ json: { path, cwd } }));
-      composer = { kind: "new", cwd: (await response.json()).cwd };
+      composerEpoch += 1;
+      updateComposer({ kind: "new", cwd: (await response.json()).cwd });
       spend();
       swap(composer);
     } catch (error) {
@@ -553,11 +679,56 @@ export async function open(base: string): Promise<void> {
   /** The commands that open a view; each spends the draft it was typed into. */
   const commands = new Map<string, () => void>([
     ["/list", showList],
-    ["/model", () => void showModels("conversation", place())],
+    ["/model", () => void showModels(place())],
     ["/thinking", () => void showThinking("conversation", place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
   ]);
+
+  /** The host steps a transcript's stored scope atomically, so concurrent presses compose. */
+  const cycleConversation = async (
+    id: number,
+    direction: "forward" | "backward",
+  ): Promise<void> => {
+    try {
+      const response = await call(() =>
+        client.api.conversations[":id"].model.cycle.$post({
+          param: { id: String(id) },
+          json: { direction },
+        }),
+      );
+      const { model } = await response.json();
+      if (openConversation() !== id) return;
+      notice = `model ${modelName(model)}`;
+      render();
+    } catch (error) {
+      if (openConversation() !== id) return;
+      fail(error);
+    }
+  };
+
+  /** The composer advances its own next-run scope locally, each press reading the model the one
+   * before it left. A press that resolves after the composer was replaced lands nowhere. */
+  let composerCycle: Promise<void> = Promise.resolve();
+  const cycleFresh = (direction: "forward" | "backward"): void => {
+    const epoch = composerEpoch;
+    composerCycle = composerCycle.then(async () => {
+      if (composerEpoch !== epoch) return;
+      try {
+        const settings = await readSettings();
+        if (composerEpoch !== epoch) return;
+        const effective = freshModels(composer, settings);
+        const model = nextInScope(effective.scope, effective.model, direction);
+        updateComposer({ ...composer, model });
+        if (mode.kind !== "view" || mode.view.kind !== "new") return;
+        notice = `model ${modelName(model)}`;
+        render();
+      } catch (error) {
+        if (composerEpoch !== epoch || mode.kind !== "view" || mode.view.kind !== "new") return;
+        fail(error);
+      }
+    });
+  };
 
   prompt.onSubmit = (text: string): void => {
     const command = commands.get(text.trim());
@@ -584,6 +755,20 @@ export async function open(base: string): Promise<void> {
     if (isKeyRelease(data)) return undefined;
     // The picker owns every key while it is open.
     if (mode.kind === "overlay") return undefined;
+    // Ctrl+p steps the actual view's model forward, ctrl+shift+p backward. The list is not an
+    // actual view: its selection is not a conversation to switch. A picker owns these keys itself.
+    const modelDirection = matchesKey(data, "ctrl+shift+p")
+      ? "backward"
+      : matchesKey(data, "ctrl+p")
+        ? "forward"
+        : undefined;
+    if (modelDirection !== undefined) {
+      if (mode.kind === "view") {
+        if (mode.view.kind === "transcript") void cycleConversation(mode.view.id, modelDirection);
+        else cycleFresh(modelDirection);
+      }
+      return { consume: true };
+    }
     if (matchesKey(data, "ctrl+c")) {
       const now = Date.now();
       if (now - lastCtrlC < 500) quit();
@@ -652,13 +837,14 @@ export async function open(base: string): Promise<void> {
   tui.start();
   // A resize re-renders what stands, but the list sizes itself from the terminal and must be
   // rebuilt to fill the new one.
-  process.stdout.on("resize", () => render());
+  const resize = (): void => render();
+  process.stdout.on("resize", resize);
 
   // The first summaries are the verdict on the cursor: a stale cursor must land on a fresh
   // trajectory, never a dead view. Every frame after only refreshes the screen.
   const cursor = loadCursor();
   let restored = false;
-  follow<readonly Summary[]>(client.api.conversations.$url(), (next) => {
+  const stopSummaries = follow<readonly Summary[]>(client.api.conversations.$url(), (next) => {
     summaries = next;
     if (!restored) {
       restored = true;
@@ -669,18 +855,26 @@ export async function open(base: string): Promise<void> {
   });
 
   // The launch directory is a hint: a remote host may not have it. An explicit `/new` that
-  // resolves first replaces the composer object and wins over this slower answer.
-  const initial = composer;
+  // resolves first starts a new pending choice and wins over this slower answer.
+  const launchEpoch = composerEpoch;
   void call(() => client.api.cwd.$post({ json: { path: process.cwd() } }))
     .then(async (response) => {
       const { cwd } = await response.json();
-      if (composer !== initial) return;
-      composer = { kind: "new", cwd };
-      if (place() !== initial) return;
-      mode = mode.kind === "view" ? { ...mode, view: composer } : { ...mode, back: composer };
+      if (composerEpoch !== launchEpoch) return;
+      updateComposer({ ...composer, cwd });
       render();
     })
     .catch(() => undefined);
+
+  return {
+    close: () => {
+      watching?.stop();
+      loginWatch?.();
+      stopSummaries();
+      process.stdout.off("resize", resize);
+      tui.stop({ preserveScreen: false });
+    },
+  };
 }
 
 function loadCursor(): number | undefined {

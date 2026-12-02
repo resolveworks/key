@@ -8,10 +8,12 @@ import type {
   AgentState,
   ContextView,
   LiveState,
+  ModelRef,
   TranscriptView,
   UsageState,
 } from "@earendil-works/pi-durable";
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { modelName } from "./models.ts";
 import { style } from "./theme.ts";
 import { DEFAULT_THINKING_LEVEL } from "./thinking.ts";
 
@@ -100,6 +102,8 @@ type Agent = AgentState & { readonly cwd: string };
  * view, the host's word on it, and the context its next request carries. */
 type Shown = {
   readonly cwd: string;
+  /** A fresh composer's next model, while it has chosen one. */
+  readonly model?: ModelRef;
   readonly open?: { readonly view: TranscriptView; readonly stats: Stats; readonly used: number };
 };
 
@@ -113,9 +117,11 @@ export class Footer implements Component {
   /** Nothing is cached: the stats are derived from the view the client hands in every frame. */
   invalidate(): void {}
 
-  /** Where the next trajectory would run: a place, or — with none — nothing at all. */
-  show(cwd: string | undefined): void {
-    this.#shown = cwd === undefined ? undefined : { cwd };
+  /** Where the next trajectory would run, and the model it has chosen: a place, or — with none —
+   * nothing at all. */
+  show(cwd: string | undefined, model?: ModelRef): void {
+    this.#shown =
+      cwd === undefined ? undefined : { cwd, ...(model === undefined ? {} : { model }) };
   }
 
   /** Draw one transcript: where it runs, what it has spent, and whether it streams. */
@@ -135,7 +141,11 @@ export class Footer implements Component {
       branch === undefined ? "" : style.dim(` (${branch})`)
     }`;
     const lines = [truncateToWidth(place, width, style.dim("..."))];
-    if (open === undefined) return lines;
+    if (open === undefined) {
+      if (shown.model !== undefined)
+        lines.push(truncateToWidth(style.dim(modelName(shown.model)), width, ""));
+      return lines;
+    }
 
     const { view, stats, used } = open;
     const agent = view.docs["pi.agent"] as Agent;

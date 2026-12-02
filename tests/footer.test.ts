@@ -166,6 +166,19 @@ describe("footer", () => {
     expect(footer.render(80).map(stripTerminalSequences)).toEqual(["/key/repo"]);
   });
 
+  test("a fresh trajectory's pending model is visible beneath its place", () => {
+    const footer = new Footer();
+    footer.show("/key/repo", { provider: "deepseek", modelId: "deepseek-flash" });
+    expect(footer.render(80).map(stripTerminalSequences)).toEqual([
+      "/key/repo",
+      "deepseek/deepseek-flash",
+    ]);
+    footer.show("/key/repo", { provider: "anthropic", modelId: "sonnet" });
+    expect(footer.render(80).map(stripTerminalSequences)[1]).toBe("anthropic/sonnet");
+    footer.show("/key/repo");
+    expect(footer.render(80).map(stripTerminalSequences)).toEqual(["/key/repo"]);
+  });
+
   test("the selector owns the whole screen: showing no place, the footer draws nothing", () => {
     const footer = new Footer();
     footer.show("/key/repo");
