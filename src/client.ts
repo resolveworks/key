@@ -541,50 +541,48 @@ export async function open(
     let live = settings;
     const epoch = composerEpoch;
     let picker: ScopePicker;
-    const save = (target: ScopeTargetId, selection: ScopeSelection): void => {
-      void (async () => {
-        try {
-          if (target === "current") {
-            if (back.kind === "transcript") {
-              const response = await call(() =>
-                client.api.conversations[":id"].scope.$post({
-                  param: { id: String(back.id) },
-                  json: { scope: selection.scope.map((ref) => ({ ...ref })) },
-                }),
-              );
-              const { scope } = await response.json();
-              picker.setSaved("current", { scope });
-            } else {
-              if (composerEpoch !== epoch) return;
-              const effective = freshSelection(composer, live);
-              assertScope(selection.scope);
-              assertInScope(selection.scope, effective.model);
-              updateComposer({
-                ...composer,
-                scope: selection.scope.map((ref) => ({ ...ref })),
-              });
-              picker.setSaved("current", { scope: selection.scope });
-            }
+    const save = async (target: ScopeTargetId, selection: ScopeSelection): Promise<void> => {
+      try {
+        if (target === "current") {
+          if (back.kind === "transcript") {
+            const response = await call(() =>
+              client.api.conversations[":id"].scope.$post({
+                param: { id: String(back.id) },
+                json: { scope: selection.scope.map((ref) => ({ ...ref })) },
+              }),
+            );
+            const { scope } = await response.json();
+            picker.setSaved("current", { scope });
           } else {
-            const role: Role = target;
-            if (selection.default === undefined)
-              throw new Error(`${roleLabel(role)} has no default: choose a default with Ctrl+D`);
-            const chosen = {
+            if (composerEpoch !== epoch) return;
+            const effective = freshSelection(composer, live);
+            assertScope(selection.scope);
+            assertInScope(selection.scope, effective.model);
+            updateComposer({
+              ...composer,
               scope: selection.scope.map((ref) => ({ ...ref })),
-              default: { ...selection.default },
-            };
-            await call(() => client.api.models.roles.$post({ json: { role, ...chosen } }));
-            live = { ...live, roles: { ...live.roles, [role]: chosen } };
-            picker.setSaved(role, chosen);
+            });
+            picker.setSaved("current", { scope: selection.scope });
           }
-          if (mode.kind === "overlay" && mode.picker === picker) {
-            notice = undefined;
-            render();
-          }
-        } catch (error) {
-          if (mode.kind === "overlay" && mode.picker === picker) fail(error);
+        } else {
+          const role: Role = target;
+          if (selection.default === undefined)
+            throw new Error(`${roleLabel(role)} has no default: choose a default with Ctrl+D`);
+          const chosen = {
+            scope: selection.scope.map((ref) => ({ ...ref })),
+            default: { ...selection.default },
+          };
+          await call(() => client.api.models.roles.$post({ json: { role, ...chosen } }));
+          live = { ...live, roles: { ...live.roles, [role]: chosen } };
+          picker.setSaved(role, chosen);
         }
-      })();
+        if (mode.kind === "overlay" && mode.picker === picker) {
+          notice = undefined;
+          render();
+        }
+      } catch (error) {
+        if (mode.kind === "overlay" && mode.picker === picker) fail(error);
+      }
     };
     picker = new ScopePicker(tui, live.models, scopeTargets(live, current), initial, save, () =>
       swap(closeTo(back)),
@@ -592,55 +590,35 @@ export async function open(
     return picker;
   };
 
-  /** `/scoped-models`: edit this conversation's or this pending trajectory's scope first; Tab also
-   * reaches each role's saved settings. */
-  const showScopedModels = async (back: View): Promise<void> => {
+  /** Both commands open the same editor: `/scoped-models` on the view's current choice,
+   * `/model-defaults` on its role. */
+  const showScopes = async (back: View, initial: "current" | "role"): Promise<void> => {
     await overlay(back, async () => {
       const settings = await readSettings();
+      const editor = (choice: CurrentChoice | undefined, target: ScopeTargetId): ScopePicker =>
+        scopeEditor(back, settings, choice, target);
       if (back.kind === "transcript") {
         const response = await call(() =>
           client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
         );
         const current = await response.json();
-        return scopeEditor(
-          back,
-          settings,
+        return editor(
           { label: "this conversation", scope: current.scope, model: current.model },
-          "current",
+          initial === "current" ? "current" : current.role,
         );
       }
-      const effective = freshSelection(back, settings);
-      return scopeEditor(
-        back,
-        settings,
-        { label: "next conversation", scope: effective.scope, model: effective.model },
-        "current",
-      );
-    });
-  };
-
-  /** `/model-defaults`: open the same editor on the transcript's role, or on main for a fresh
-   * composer. An unconfigured role opens empty, ready to bootstrap from the catalog. */
-  const showModelDefaults = async (back: View): Promise<void> => {
-    await overlay(back, async () => {
-      const settings = await readSettings();
-      if (back.kind === "transcript") {
-        const response = await call(() =>
-          client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
-        );
-        const current = await response.json();
-        return scopeEditor(
-          back,
-          settings,
-          { label: "this conversation", scope: current.scope, model: current.model },
-          current.role,
+      // A fresh current target needs a configured root; the role editor does not, so it bootstraps
+      // main's empty draft and omits current instead.
+      if (initial === "current") {
+        const effective = freshSelection(back, settings);
+        return editor(
+          { label: "next conversation", scope: effective.scope, model: effective.model },
+          "current",
         );
       }
       const effective =
         settings.roles.root === undefined ? undefined : freshSelection(back, settings);
-      return scopeEditor(
-        back,
-        settings,
+      return editor(
         effective === undefined
           ? undefined
           : { label: "next conversation", scope: effective.scope, model: effective.model },
@@ -882,8 +860,8 @@ export async function open(
   const commands = new Map<string, () => void>([
     ["/list", showList],
     ["/model", () => void showModels(place())],
-    ["/scoped-models", () => void showScopedModels(place())],
-    ["/model-defaults", () => void showModelDefaults(place())],
+    ["/scoped-models", () => void showScopes(place(), "current")],
+    ["/model-defaults", () => void showScopes(place(), "role")],
     ["/thinking", () => void showThinking("conversation", place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
