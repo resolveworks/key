@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, FauxProviderHandle, FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import {
   AgentDoc,
   type ConversationRecord,
@@ -9,9 +10,10 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Git } from "../src/git.ts";
 import { ModelScopeDoc, type Role, type RoleModel, RoleModelsDoc } from "../src/models.ts";
-import { RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
-import { gitCalls, resetGit } from "./git.ts";
+import { keySystem, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
+import { fakeGit, gitCalls, resetGit } from "./git.ts";
 import {
   entries,
   type KeySetup,
@@ -44,6 +46,7 @@ async function fresh(
 
 const alternate = { provider: "faux", modelId: "faux-2" } as const;
 const tertiary = { provider: "faux", modelId: "faux-3" } as const;
+const unauthenticated = { provider: "groq", modelId: "openai/gpt-oss-20b" } as const;
 
 /** A setup whose faux provider serves the models the role tests pick between. */
 function roleSetup(): KeySetup {
@@ -56,6 +59,13 @@ function roleSetup(): KeySetup {
       ],
     }),
   );
+}
+
+/** The role setup with groq registered but unconfigured, as a host that has not logged in. */
+function unauthenticatedSetup(): KeySetup {
+  const setup = roleSetup();
+  setup.models.setProvider(groqProvider());
+  return setup;
 }
 
 async function setRole(harness: Harness, role: Role, selection: RoleModel): Promise<void> {
@@ -346,6 +356,106 @@ describe("delegation models", () => {
     expect(worker.scope).toEqual({ scope: [MODEL, alternate] });
     expect(researcher.agent?.model).toEqual(tertiary);
     expect(researcher.scope).toEqual({ scope: [alternate, tertiary] });
+  });
+
+  it("refuses registered but unauthenticated role defaults before creating a child", async () => {
+    const { faux, harness } = await fresh(unauthenticatedSetup());
+    await setRole(harness, "worker", { scope: [unauthenticated], default: unauthenticated });
+    await setRole(harness, "researcher", { scope: [unauthenticated], default: unauthenticated });
+    resetGit();
+
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("continued after the unavailable roles")
+        : fauxAssistantMessage(
+            [
+              fauxToolCall("delegate_implementation", { name: "a", prompt: "task for a" }),
+              fauxToolCall("delegate_research", { prompt: "investigate auth" }),
+            ],
+            { stopReason: "toolUse" },
+          );
+    const step = route(parent, {});
+    faux.setResponses([step, step]);
+
+    const { conversation } = await completed(harness, "kick off");
+    const transcript = await entries(harness, conversation);
+    const failures = transcript
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "toolResult" && message.isError);
+    const failed = JSON.stringify(failures);
+
+    expect(failures).toHaveLength(2);
+    expect(failed).toContain("worker: model groq/openai/gpt-oss-20b is not available");
+    expect(failed).toContain("researcher: model groq/openai/gpt-oss-20b is not available");
+    expect(JSON.stringify(transcript)).toContain("continued after the unavailable roles");
+    expect(await childConversations(harness)).toEqual([]);
+    expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
+      [],
+    );
+  });
+
+  it("refuses an explicitly selected unauthenticated model before cutting a worktree", async () => {
+    const { faux, harness } = await fresh(unauthenticatedSetup());
+    await setRole(harness, "worker", { scope: [MODEL, unauthenticated], default: MODEL });
+    resetGit();
+
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("recovered from the unavailable model")
+        : delegate("a", "task for a", "groq/openai/gpt-oss-20b");
+    const step = route(parent, {});
+    faux.setResponses([step, step]);
+
+    const { conversation } = await completed(harness, "kick off");
+    const transcript = await entries(harness, conversation);
+    const rejected = transcript.find((entry) => entry.kind === "pi.tool-result")?.model?.[0];
+
+    expect(rejected).toMatchObject({ role: "toolResult", isError: true });
+    expect(JSON.stringify(rejected)).toContain(
+      "worker: model groq/openai/gpt-oss-20b is not available",
+    );
+    expect(JSON.stringify(transcript)).toContain("recovered from the unavailable model");
+    expect(await childConversations(harness)).toEqual([]);
+    expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
+      [],
+    );
+  });
+
+  it("keeps the worker selection resolved before checkout setup", async () => {
+    const setup = roleSetup();
+    const opened = await fresh(setup);
+    const { faux, harness } = opened;
+    await setRole(harness, "worker", { scope: [MODEL, alternate], default: MODEL });
+    const duringCheckout: Git = async (args, cwd) => {
+      if (args[0] === "worktree" && args[1] === "add")
+        await harness.commit(async (tx) => {
+          (await tx.doc(RoleModelsDoc)).worker = { scope: [tertiary], default: tertiary };
+        }, context);
+      return fakeGit(args, cwd);
+    };
+    setup.registry.install(keySystem(duringCheckout));
+    resetGit();
+
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("integrated")
+        : delegate("a", "task for a");
+    const step = route(parent, { "task for a": turn("worker report") });
+    // The role change re-renders the root prompt while its worker is being set up.
+    const answer: FauxResponseStep = (request, options, state, model) =>
+      request.messages.at(-1)?.role === "system"
+        ? fauxAssistantMessage("role changed")
+        : step(request, options, state, model);
+    faux.setResponses([answer, answer, answer, answer]);
+
+    await completed(harness, "kick off");
+    const worker = await childFor(harness, WORKER_INSTRUCTIONS);
+
+    expect(worker.agent?.model).toEqual(MODEL);
+    expect(worker.scope).toEqual({ scope: [MODEL, alternate] });
+    expect(await harness.snapshot(RoleModelsDoc, context)).toMatchObject({
+      worker: { scope: [tertiary], default: tertiary },
+    });
   });
 
   it("rejects a model outside the role's scope before creating a worktree", async () => {

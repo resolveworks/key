@@ -22,6 +22,7 @@ import { answer, type Git } from "./git.ts";
 import {
   assertRoleModel,
   ModelScopeDoc,
+  modelKey,
   modelName,
   type Role,
   type RoleModels,
@@ -152,31 +153,43 @@ async function answerOfRun(
   return contentText(message.content, "");
 }
 
+/** One delegation's validated model: the model it runs and the scope it picks from. */
+type DelegationModel = {
+  readonly ref: ModelRef;
+  readonly scope: readonly ModelRef[];
+};
+
 /** The model a delegation runs: the role's configured default, or a requested member of its scope. */
 function delegationModel(
   role: Role,
   models: RoleModels,
   requested: string | undefined,
-): { readonly ref: ModelRef; readonly scope: readonly ModelRef[] } {
+  available: ReadonlySet<string>,
+  catalog: Models,
+): DelegationModel {
   const configured = assertRoleModel(role, models);
-  if (requested === undefined) return { ref: configured.default, scope: configured.scope };
-  const ref = configured.scope.find((member) => modelName(member) === requested);
+  const ref =
+    requested === undefined
+      ? configured.default
+      : configured.scope.find((member) => modelName(member) === requested);
   if (ref === undefined) throw new Error(`${role}: ${requested} is not in the model scope`);
-  return { ref, scope: configured.scope };
+  if (!available.has(modelKey(ref))) {
+    if (catalog.getModel(ref.provider, ref.modelId) === undefined)
+      throw new Error(`${role}: unknown model ${modelName(ref)}`);
+    throw new Error(`${role}: model ${modelName(ref)} is not available`);
+  }
+  // Detach the selection from this transaction's overlay so a later commit can store it.
+  return {
+    ref: { provider: ref.provider, modelId: ref.modelId },
+    scope: configured.scope.map(({ provider, modelId }) => ({ provider, modelId })),
+  };
 }
 
-/** Resolve a delegation before external setup, so a bad model creates no worktree or child. */
-async function validateDelegation(
-  api: ToolExecutionApi,
-  context: Context,
-  role: Role,
-  requested: string | undefined,
-): Promise<void> {
-  await api.commit(async (tx) => {
-    const { ref } = delegationModel(role, await tx.doc(RoleModelsDoc), requested);
-    if (api.models.getModel(ref.provider, ref.modelId) === undefined)
-      throw new Error(`${role}: unknown model ${modelName(ref)}`);
-  }, context);
+/** The refs whose providers are authenticated now: one delegation's availability snapshot. */
+async function availableModels(models: Models): Promise<ReadonlySet<string>> {
+  return new Set(
+    (await models.getAvailable()).map(({ provider, id }) => modelKey({ provider, modelId: id })),
+  );
 }
 
 function subagentTools(git: Git) {
@@ -185,11 +198,11 @@ function subagentTools(git: Git) {
     conversation: ConversationId,
     models: Models,
     role: Role,
-    requested: string | undefined,
+    selection: DelegationModel,
     cwd: string | undefined,
     instructions: string,
   ): Promise<void> {
-    const { ref, scope } = delegationModel(role, await tx.doc(RoleModelsDoc), requested);
+    const { ref, scope } = selection;
     const model = models.getModel(ref.provider, ref.modelId);
     if (model === undefined) throw new Error(`${role}: unknown model ${modelName(ref)}`);
     const level = (await tx.doc(ThinkingDefaultsDoc)).child ?? DEFAULT_THINKING_LEVEL;
@@ -203,6 +216,21 @@ function subagentTools(git: Git) {
     (await tx.doc(ModelScopeDoc, conversation)).scope = [...scope];
   }
 
+  async function createChild(
+    tx: Tx,
+    api: ToolExecutionApi,
+    cwd: string | undefined,
+    instructions: string,
+    role: Role,
+    selection: DelegationModel,
+  ): Promise<ConversationId> {
+    const created = await tx.createConversation({
+      ownership: { kind: "task", taskId: api.taskId },
+    });
+    await configureChild(tx, created.id, api.models, role, selection, cwd, instructions);
+    return created.id;
+  }
+
   /** The call's child, when a replay already created it. */
   async function existingChild(
     api: ToolExecutionApi,
@@ -214,24 +242,20 @@ function subagentTools(git: Git) {
     }, context);
   }
 
-  /** The call's child, reattached after a crash by the ownership index. */
+  /** The call's child, reattached after a crash or created with the selection the caller resolved. */
   async function childConversation(
     api: ToolExecutionApi,
     context: Context,
     cwd: string | undefined,
     instructions: string,
     role: Role,
-    requested: string | undefined,
+    select: (tx: Tx) => Promise<DelegationModel>,
   ): Promise<ConversationId> {
     return api.commit(async (tx) => {
       // A replay's child keeps the model and scope it was created with, before any role is read.
       const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
       if (existing !== undefined) return existing.id;
-      const created = await tx.createConversation({
-        ownership: { kind: "task", taskId: api.taskId },
-      });
-      await configureChild(tx, created.id, api.models, role, requested, cwd, instructions);
-      return created.id;
+      return createChild(tx, api, cwd, instructions, role, await select(tx));
     }, context);
   }
 
@@ -261,25 +285,34 @@ function subagentTools(git: Git) {
       if (repo === undefined)
         throw new Error("delegate_implementation: no cwd to make a worktree from");
       const existing = await existingChild(api, context);
-      if (existing === undefined) await validateDelegation(api, context, "worker", model);
-      // A replay after retirement must not cut the checkout again: its child already answered.
-      const worktree =
-        existing === undefined
-          ? await ensureWorker(name, api.taskId, git, repo)
-          : await api.commit(
-              (tx) => tx.doc(AgentDoc, existing).then((agent) => agent.cwd),
-              context,
-            );
+      let worktree: string | undefined;
+      let child: ConversationId;
+      if (existing === undefined) {
+        const available = await availableModels(api.models);
+        const selection = await api.commit(
+          async (tx) =>
+            delegationModel("worker", await tx.doc(RoleModelsDoc), model, available, api.models),
+          context,
+        );
+        worktree = await ensureWorker(name, api.taskId, git, repo);
+        child = await childConversation(
+          api,
+          context,
+          worktree,
+          WORKER_INSTRUCTIONS,
+          "worker",
+          async () => selection,
+        );
+      } else {
+        // A replay after retirement must not cut the checkout again: its child already answered.
+        worktree = await api.commit(
+          (tx) => tx.doc(AgentDoc, existing).then((agent) => agent.cwd),
+          context,
+        );
+        child = existing;
+      }
       if (worktree === undefined)
         throw new Error(`delegate_implementation: worker ${name} has no checkout`);
-      const child = await childConversation(
-        api,
-        context,
-        worktree,
-        WORKER_INSTRUCTIONS,
-        "worker",
-        model,
-      );
       await api.details({ conversationId: child }, context);
       const report = await answerOfRun(
         await api.conversation(child, context),
@@ -321,14 +354,28 @@ function subagentTools(git: Git) {
     replay: "safe",
     execute: async ({ prompt, model }, api, context) => {
       const cwd = (await api.agent(context)).cwd;
-      const child = await childConversation(
-        api,
-        context,
-        cwd,
-        RESEARCHER_INSTRUCTIONS,
-        "researcher",
-        model,
-      );
+      const existing = await existingChild(api, context);
+      let child: ConversationId;
+      if (existing === undefined) {
+        const available = await availableModels(api.models);
+        child = await childConversation(
+          api,
+          context,
+          cwd,
+          RESEARCHER_INSTRUCTIONS,
+          "researcher",
+          async (tx) =>
+            delegationModel(
+              "researcher",
+              await tx.doc(RoleModelsDoc),
+              model,
+              available,
+              api.models,
+            ),
+        );
+      } else {
+        child = existing;
+      }
       await api.details({ conversationId: child }, context);
       const report = await answerOfRun(
         await api.conversation(child, context),
