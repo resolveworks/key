@@ -353,6 +353,15 @@ describe("host", () => {
     await expect(local.run(cwd, "say hello")).rejects.toThrow(
       "no model for role root: set one with /model-defaults",
     );
+    // An explicit model and scope are still not a root role: every role requires configuration.
+    const override = await local.app.request("/api/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "say hello", cwd, model: chat, scope: [chat] }),
+    });
+    expect(override.status).toBe(500);
+    expect(await override.text()).toContain("no model for role root: set one with /model-defaults");
+    expect(local.summaries).toEqual([]);
     await local.close();
   });
 
@@ -395,6 +404,54 @@ describe("host", () => {
       scope: [flash, chat, plain],
     });
     expect((await getModels()).roles.root?.default).toEqual(flash);
+  });
+
+  test("a delegated child switches on its child thinking target and saves its own role's default", async () => {
+    expect((await setRole("root", [flash, chat], flash)).status).toBe(202);
+    expect((await setRole("worker", [plain, chat], plain)).status).toBe(202);
+    expect((await setRole("researcher", [plain], plain)).status).toBe(202);
+    expect((await setThinking("conversation", "xhigh")).status).toBe(202);
+    expect((await setThinking("child", "low")).status).toBe(202);
+
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
+    const list = await openList();
+    await runId("kick off");
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
+    await list.close();
+    const child = idOf(listed, "a");
+    await answered(child, "a answers");
+    // The plain child clamps the child target to off; a switch back to a reasoning model restores
+    // that target, not the level it clamped to and not the conversation's target.
+    expect((await agentOf(child))?.thinkingLevel).toBe("off");
+
+    expect(await (await switchModel(child, chat, true)).json()).toEqual({
+      model: chat,
+      thinkingLevel: "low",
+    });
+    expect(await conversationModelsOf(child)).toEqual({
+      role: "worker",
+      model: chat,
+      scope: [plain, chat],
+    });
+    expect((await agentOf(child))?.thinkingLevel).toBe("low");
+    expect((await getModels()).roles).toMatchObject({
+      root: { default: flash },
+      worker: { default: chat },
+      researcher: { default: plain },
+    });
+
+    // Ctrl+S on a child validates against the child role's saved scope, not just its own.
+    expect((await setScope(child, [plain, chat, flash])).status).toBe(200);
+    const failed = await switchModel(child, flash, true);
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toContain("deepseek/deepseek-flash is not in the model scope");
+    expect(await conversationModelsOf(child)).toEqual({
+      role: "worker",
+      model: chat,
+      scope: [plain, chat, flash],
+    });
+    expect((await getModels()).roles.worker?.default).toEqual(chat);
   });
 
   test("cycling steps through the scope in order both ways and concurrent steps compose", async () => {
@@ -650,6 +707,35 @@ describe("host", () => {
       scope: [chat, plain],
     });
     expect((await getModels()).roles.root).toEqual({ scope: [flash], default: flash });
+  });
+
+  test("a refused run override creates no conversation and leaves the roles saved", async () => {
+    await setRole("root", [flash], flash);
+    const saved = (await getModels()).roles;
+    const choose = (model: ModelRef, scope: readonly ModelRef[]) =>
+      app.request("/api/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "refused", cwd, model, scope }),
+      });
+
+    const outside = await choose(chat, [flash]);
+    expect(outside.status).toBe(500);
+    expect(await outside.text()).toContain("deepseek/deepseek-chat is not in the model scope");
+
+    const nope: ModelRef = { provider: "nope", modelId: "model" };
+    const unknown = await choose(nope, [nope]);
+    expect(unknown.status).toBe(500);
+    expect(await unknown.text()).toContain("unknown model: nope/model");
+
+    // A known model whose provider has no auth is refused by name, never replaced by a fallback.
+    const groq: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
+    const unavailable = await choose(groq, [flash, groq]);
+    expect(unavailable.status).toBe(500);
+    expect(await unavailable.text()).toContain("model groq/openai/gpt-oss-20b is not available");
+
+    expect(host.summaries).toEqual([]);
+    expect((await getModels()).roles).toEqual(saved);
   });
 
   test("an empty prompt is rejected", async () => {
