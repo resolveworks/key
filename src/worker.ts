@@ -1,5 +1,5 @@
 // A worker's isolated checkout: a git worktree keyed by the delegate call's task id, on
-// branch worker/<name> — cut fresh, or checked out again when an earlier cascade left the branch.
+// branch worker/<name> — cut fresh, or reused to continue work on that branch.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TaskId } from "@earendil-works/pi-durable";
@@ -31,7 +31,7 @@ export async function ensureWorker(
   return path;
 }
 
-/** Retire a finished worker's own checkout; its branch stays for the successor and later workers. */
+/** Remove the checkout after success; the parent reviews and integrates the branch. */
 export async function retireWorker(git: Git, worktree: string): Promise<void> {
   await git(["worktree", "remove", "--force", worktree], worktree);
 }

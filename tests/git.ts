@@ -24,7 +24,6 @@ export class FakeEnv extends NodeExecutionEnv {
 }
 
 let calls: readonly (readonly string[])[] = [];
-let diff = "";
 let refs = "";
 let checkouts = new Map<
   string,
@@ -36,16 +35,11 @@ export function gitCalls(): readonly (readonly string[])[] {
   return calls;
 }
 
-/** Forget the git calls, diff, refs and checkouts recorded so far. */
+/** Forget the git calls, refs and checkouts recorded so far. */
 export function resetGit(): void {
   calls = [];
-  diff = "";
   refs = "";
   checkouts = new Map();
-}
-
-export function setGitDiff(value: string): void {
-  diff = value;
 }
 
 /** The object names a branch probe answers: empty means the branch is absent. */
@@ -73,7 +67,6 @@ export const fakeGit: Git = async (args, cwd) => {
   calls = [...calls, args];
   const verb = args[0] === "-C" ? args[2] : args[0];
   const checkout = checkouts.get(args[0] === "-C" ? args[1] : cwd);
-  if (verb === "diff") return diff;
   if (verb === "for-each-ref") return refs;
   if (args.join(" ") === commonDirProbe) {
     if (checkout === undefined) throw gitExit(128);

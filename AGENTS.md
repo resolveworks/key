@@ -1,5 +1,4 @@
-Key is a durable host and terminal client for cascades of coding agents —
-information only flows forward.
+Key is a durable host and terminal client for coding conversations with subagents.
 
 ## Spirit
 

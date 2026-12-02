@@ -33,8 +33,6 @@ import {
   type RunFailureReason,
   type SessionDocToken,
   type Storage,
-  type TaskGraph,
-  type TaskRecord,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -54,13 +52,7 @@ import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
 import { type ModelDefaults, ModelDefaultsDoc, type ModelInfo } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
-import {
-  CONVERSATION_TASK,
-  type ConversationTaskInput,
-  KICKOFF_INSTRUCTIONS,
-  keySystem,
-  RESEARCHER_INSTRUCTIONS,
-} from "./system.ts";
+import { AGENT_INSTRUCTIONS, delegationOf, keySystem, RESEARCHER_INSTRUCTIONS } from "./system.ts";
 import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } from "./thinking.ts";
 
 /** The host's key, its git bound to the real one. */
@@ -69,7 +61,7 @@ const context = BACKGROUND_CONTEXT;
 const SCAN_PAGE_SIZE = 256;
 
 /** The conversations whose current stop has been looked at: its transcript was opened, or already
- * open when the stop landed. A mark belongs to the stop it silenced: the cascade moving on retires
+ * open when the stop landed. A mark belongs to the stop it silenced: the root moving on retires
  * it, so the next stop flags. */
 const SeenDoc = defineDoc<{ seen: number[] }>({
   kind: "key.seen",
@@ -107,33 +99,29 @@ export async function production(): Promise<HostOptions> {
   };
 }
 
-/** What a conversation is in its cascade: the kickoff a human started, or the run a conversation's
- * task continues it with — an implementation, a research question, or the successor deciding after
- * its children. */
-export type Role = "kickoff" | ConversationTaskInput["kind"];
+/** What a conversation is: an ownerless root, or the child of a delegate tool call. */
+export type Role = "root" | "worker" | "researcher";
 
 /** One line in the transcript picker: a conversation, what the row calls it, and where it runs. */
 export type Summary = {
   readonly id: number;
-  /** What the row calls it: a kickoff's and a researcher's first prompt line, a worker's name, and
-   * a successor's — the cascade's question, as its head row asks it. */
+  /** What the row calls it: a root's and a researcher's first prompt line, a worker's name. */
   readonly title: string;
-  /** What it is: the task role its conversation was minted for, never guessed from its title. */
+  /** What it is: a root, or the tool that owns it. */
   readonly role: Role;
   /** The directory this conversation runs in, unset until the conversation is configured. */
   readonly cwd?: string;
-  /** Steps below the conversation whose task created this one: 0 for a cascade's kickoff. */
+  /** Steps below the root conversation: 0 for a root. */
   readonly depth: number;
   /** This conversation's own run is in flight. */
   readonly streaming: boolean;
-  /** The cascade stopped here, the next move is the human's, and no one has looked since. */
+  /** The root stopped here, the next move is the human's, and no one has looked since. */
   readonly attention: boolean;
 };
 
 export class Host {
   #harness!: Harness;
   #summaries: readonly Summary[] = [];
-  #graph: TaskGraph = { tasks: {} };
   #server!: ServerType;
   readonly #app = api(this);
   #listeners = new Set<(summaries: readonly Summary[]) => void>();
@@ -341,14 +329,11 @@ export class Host {
       context,
     );
 
-    // `start()` delivers pending frames only, so the recovered graph must be taken from the
-    // watch itself: the first publish below would otherwise see no live tasks after a restart.
+    // The task graph is the host's change feed: every run, tool call, and owned conversation
+    // advances it, so the list is recomputed whenever any of them moves.
     const watch = await this.#harness.watchTaskGraph(context);
-    this.#graph = watch.value;
     watch.start(async (call) => {
-      if (call.kind !== "value") return;
-      this.#graph = call.value;
-      await this.#publish();
+      if (call.kind === "value") await this.#publish();
     });
     await this.#publish();
   }
@@ -390,7 +375,7 @@ export class Host {
     return targetCwd(path, cwd);
   }
 
-  /** Start a cascade in a directory the client has already resolved. */
+  /** Start a root conversation in a directory the client has already resolved. */
   async run(cwd: string, prompt: string): Promise<number> {
     cwd = targetCwd(cwd, undefined);
     const { conversation: ref } = await this.#stored(ModelDefaultsDoc);
@@ -403,7 +388,7 @@ export class Host {
           model: ref,
           cwd,
           thinkingLevel: clampThinkingLevel(this.#model(ref), level),
-          instructions: KICKOFF_INSTRUCTIONS,
+          instructions: AGENT_INSTRUCTIONS,
         },
       },
       context,
@@ -412,7 +397,7 @@ export class Host {
     return conversation.id;
   }
 
-  /** Fork a conversation at an entry: an independent cascade that inherits the history up to and
+  /** Fork a conversation at an entry: an independent root that inherits the history up to and
    * including that entry, with the agent as it stood there. Without an entry the fork starts empty,
    * carrying the agent as it stands now. The source keeps running as it was. */
   async fork(conversationId: number, at?: EntryId): Promise<number> {
@@ -446,16 +431,14 @@ export class Host {
     await conversation.submit({ type: "input", content: prompt, whenBusy: "steer" }, context);
   }
 
-  /** Interrupt current work; background cascade tasks have their own conversations. */
+  /** Interrupt current work, including the foreground children its tool calls own. */
   async interrupt(conversationId: number): Promise<void> {
     const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.abort(context);
   }
 
   /** Recompute the transcript list as one commit that also settles the seen marks it says are
-   * due, then push it to every attached client. The settle writes documents only, and the
-   * task-graph watch advances on task and conversation records alone, so publishing cannot
-   * recurse through it. */
+   * due, then push it to every attached client. */
   async #publish(): Promise<void> {
     const summaries = await this.#harness.commit(async (tx) => {
       const all = async <T>(
@@ -470,94 +453,63 @@ export class Host {
           cursor = page.next;
         }
       };
-      const runs = (await all((cursor) =>
-        tx.scanTasks({ kind: CONVERSATION_TASK }, SCAN_PAGE_SIZE, cursor),
-      )) as RunRecord[];
-      /** The run that mints each listed conversation, by task id. */
-      const byTask = new Map(runs.map((run) => [Number(run.id), run]));
-      // The list is the conversations that own a story: a cascade's kickoff and its
-      // key.conversation children.
-      const listed = new Set(byTask.keys());
-      const conversations = (
-        await all((cursor) => tx.scanConversations({}, SCAN_PAGE_SIZE, cursor))
-      )
-        .map(({ id, owner }) => ({ id, owner }))
-        .filter(({ owner }) => owner === undefined || listed.has(Number(owner.taskId)));
-      /** The conversation each run minted, which a child's end closes. */
-      const minted = new Map<number, number>();
-      for (const { id, owner } of conversations)
-        if (owner !== undefined) minted.set(Number(owner.taskId), id);
-      // Read each conversation's documents and, for the two kinds a prompt names, its opening entry
-      // in the same commit: the list is one consistent picture. Drafts live only inside the commit,
-      // and the list needs just three scalars of the live one.
-      const detail: ListedConversation[] = [];
+      // Roots are ownerless; a child lists only when its owner is one of the two delegate tools.
+      // Other task-owned conversations stay durable but never list.
+      const conversations = await all((cursor) => tx.scanConversations({}, SCAN_PAGE_SIZE, cursor));
+      const listed: (ContextConversation & { readonly role: Role; readonly title?: string })[] = [];
       for (const { id, owner } of conversations) {
-        const run = owner === undefined ? undefined : byTask.get(Number(owner.taskId));
-        const input = run?.input;
+        if (owner === undefined) {
+          listed.push({ id, owner, role: "root" });
+          continue;
+        }
+        const delegation = await delegationOf(tx, owner.taskId);
+        if (delegation === undefined) continue;
+        listed.push({
+          id,
+          owner,
+          role: delegation.kind,
+          ...(delegation.kind === "worker" ? { title: delegation.name } : {}),
+        });
+      }
+      // Read each opening prompt and per-conversation document in the same commit, so every agent
+      // has the same title source and the list is one consistent picture. Drafts live only inside
+      // the commit, and the list needs just two scalars of the live one.
+      const detail: ListedConversation[] = [];
+      for (const { id, owner, role, title } of listed) {
         const live = await tx.doc(LiveDoc, id as ConversationId);
-        // A successor is named after its cascade's question, which the ordered walk below carries.
-        let title: string | undefined;
-        if (input?.kind === "worker") title = input.name;
-        else if (input?.kind !== "successor") title = await opening(tx, id as ConversationId);
         detail.push({
           id,
           owner,
-          role: input?.kind ?? "kickoff",
-          title,
+          role,
+          title: title ?? (await opening(tx, id as ConversationId)),
           cwd: (await tx.doc(AgentDoc, id as ConversationId)).cwd,
           streaming: live.run !== undefined,
           failure: live.runFailure?.reason,
         });
       }
-      // The graph holds live tasks only. Cascade liveness suppresses the final-frontier dot;
-      // a blocked task is the one live state that needs the human now.
-      const cascade = new Set<number>();
-      const blocked = new Set<number>();
-      for (const node of Object.values(this.#graph.tasks)) {
-        cascade.add(node.conversationId);
-        for (const owned of node.conversations) cascade.add(owned);
-        if (node.blocked === undefined) continue;
-        if (node.conversations.length === 0) blocked.add(node.conversationId);
-        else for (const owned of node.conversations) blocked.add(owned);
-      }
-      // The runs' stored records: a successor continues its conversation elsewhere, and a child
-      // that has ended closes the conversation it minted.
-      const closed = new Set<number>();
-      for (const run of runs) {
-        if (run.input.kind === "successor") closed.add(run.conversationId);
-        else if (run.state.status === "completing" || run.state.status === "terminal") {
-          const id = minted.get(Number(run.id));
-          if (id !== undefined) closed.add(id);
-        }
-      }
-      /** Whether the cascade stopped here with the next move the human's: an open frontier, or a
-       * task that cannot move on its own. A closed branch's failure crosses upstream as its
-       * result. An aborted run is the human's own hand, so it never flags. */
-      const stopped = (conversation: ListedConversation): boolean => {
-        if (blocked.has(conversation.id)) return true;
-        if (closed.has(conversation.id)) return false;
-        if (conversation.failure === "aborted") return false;
-        return !cascade.has(conversation.id);
-      };
-      // The settled marks are the doc: retire the stops that ended — the cascade moved on, so the
+      // The settled marks are the doc: retire the stops that ended — the root moved on, so the
       // next stop flags anew — and stand the ones a looker just witnessed.
       const seenDoc = await tx.doc(SeenDoc);
       const seen = new Set(seenDoc.seen);
       let changed = false;
-      /** A cascade's question: the title of its head row, which names every successor in the block. */
-      let question: string | undefined;
-      const summaries = forest(detail).map((conversation) => {
-        const { id, depth, cwd, streaming, role } = conversation;
-        if (depth === 0) question = conversation.title;
-        const title = conversation.title ?? question;
-        if (title === undefined) throw new Error(`conversation #${id} has no cascade question`);
-        const stoppedHere = stopped(conversation);
-        if (stoppedHere && this.#watchers.has(id) && !seen.has(id)) {
-          seen.add(id);
-          changed = true;
-        } else if (!stoppedHere && seen.delete(id)) changed = true;
-        return { id, title, role, cwd, depth, streaming, attention: stoppedHere && !seen.has(id) };
-      });
+      const summaries = forest(detail).map(
+        ({ id, depth, role, title, cwd, streaming, failure }) => {
+          const stoppedHere = role === "root" && !streaming && failure !== "aborted";
+          if (stoppedHere && this.#watchers.has(id) && !seen.has(id)) {
+            seen.add(id);
+            changed = true;
+          } else if (!stoppedHere && role === "root" && seen.delete(id)) changed = true;
+          return {
+            id,
+            title,
+            role,
+            cwd,
+            depth,
+            streaming,
+            attention: stoppedHere && !seen.has(id),
+          };
+        },
+      );
       if (changed) seenDoc.seen = [...seen];
       return summaries;
     }, context);
@@ -589,29 +541,24 @@ type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
 /** The same conversation with what its run, its opening prompt, and its documents say. */
 type ListedConversation = ContextConversation & {
   readonly role: Role;
-  /** What the row calls it; a successor's is its cascade's question, known only once the list is
-   * in display order. */
-  readonly title: string | undefined;
+  /** What the row calls it: a worker's name, or the opening prompt's first line. */
+  readonly title: string;
   readonly cwd: string | undefined;
   readonly streaming: boolean;
   /** Why the conversation's newest run ended without an answer; absent when it answered. */
   readonly failure: RunFailureReason | undefined;
 };
 
-/** A key.conversation's stored record: its input says what the row calls its conversation. */
-type RunRecord = TaskRecord<ConversationTaskInput, unknown, string>;
-
-/** A kickoff's or a researcher's opening prompt line: the question it was started with. */
+/** A root's or a researcher's opening prompt line: the question it was started with. */
 async function opening(tx: Tx, id: ConversationId): Promise<string> {
   const first = (await tx.scanEntries({ conversationId: id, order: "ascending" }, 1)).items[0];
   const message = first?.model?.[0];
   return message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "";
 }
 
-/** The listed conversations in display order: one contiguous block per cascade — the tree rooted
- * at the ownerless kickoff conversation — the newest root first, so a cascade keeps its place as
- * its children and successors arrive, and within a block a conversation ahead of its children,
- * siblings ascending by id, so a run's successor follows its children on their level. */
+/** The listed conversations in display order: one contiguous block per root — the tree rooted at an
+ * ownerless conversation — the newest root first, so a root keeps its place as its children arrive,
+ * and within a block a conversation ahead of its children, siblings ascending by id. */
 function forest<T extends ContextConversation>(
   conversations: readonly T[],
 ): readonly (T & { readonly depth: number })[] {

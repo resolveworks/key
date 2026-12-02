@@ -115,8 +115,7 @@ export async function open(base: string): Promise<void> {
   const openConversation = (): number | undefined =>
     mode.kind === "view" && mode.view.kind === "transcript" ? mode.view.id : undefined;
 
-  /** What `/new` would leave: the open conversation's directory — a child's worktree answered by
-   * its cascade's kickoff — or, from the composer, the target it already carries. */
+  /** `/new` stays in the root project's directory, even when opened from a worker's checkout. */
   const leaving = (): string | undefined => {
     const here = place();
     return here.kind === "transcript" ? inheritCwd(summaries, here.id) : here.cwd;
@@ -626,14 +625,14 @@ export async function open(base: string): Promise<void> {
       else showList();
       return { consume: true };
     }
-    // In the list the home row steps it: n and e one line, y and o one cascade block — the plain
+    // In the list the home row steps it: n and e one line, y and o one root block — the plain
     // keys under their ctrl cousins, which walk the ring instead of the rows.
     if (mode.kind === "list") {
       const steps = [
         ["n", "line", 1],
         ["e", "line", -1],
-        ["y", "cascade", -1],
-        ["o", "cascade", 1],
+        ["y", "root", -1],
+        ["o", "root", 1],
       ] as const;
       const step = steps.find(([key]) => matchesKey(data, key));
       if (step !== undefined) {
@@ -708,30 +707,26 @@ export function freshCwd(named: string | undefined, leaving: string | undefined)
   return cwd;
 }
 
-/** What a conversation hands a fresh trajectory: its own directory at its cascade's head —
- * below the head the head's own, for a distinct directory below a head is a worker's worktree,
- * and a `/new` from a child continues the project, not its checkout. */
+/** What a conversation hands a fresh trajectory: a root's own directory, or for a child the
+ * directory of the root it belongs to — a child's distinct directory is a worktree, and a `/new`
+ * from a child continues the project, not its checkout. */
 export function inheritCwd(summaries: readonly Summary[], id: number): string | undefined {
   const at = summaries.findIndex((summary) => summary.id === id);
-  const open = summaries[at];
-  if (open === undefined) return undefined;
-  if (open.depth === 0) return open.cwd;
-  // One contiguous block per cascade, its kickoff the depth-0 line at its head.
-  const kickoff = summaries.slice(0, at + 1).findLastIndex((summary) => summary.depth === 0);
-  const head = summaries[kickoff];
-  if (head === undefined) throw new Error(`conversation #${id} has no kickoff`);
-  return head.cwd;
+  if (at === -1) return undefined;
+  const root = summaries.slice(0, at + 1).findLast((summary) => summary.role === "root");
+  if (root === undefined) throw new Error(`conversation #${id} has no root`);
+  return root.cwd;
 }
 
-/** The list's rows, one line each read left to right: the cascade's place on its head row, the mark,
+/** The list's rows, one line each read left to right: the root's place on its own row, the mark,
  * and the title. There is no right-hand column, so a title takes whatever the terminal has left. */
 export function rows(summaries: readonly Summary[]): SelectItem[] {
-  /** A cascade's place as a person reads it — its directory's own name — on its head row only. */
+  /** A root's place as a person reads it — its directory's own name — on its own row only. */
   const place = (summary: Summary): string | undefined =>
-    summary.depth === 0 && summary.cwd !== undefined ? basename(summary.cwd) : undefined;
+    summary.role === "root" && summary.cwd !== undefined ? basename(summary.cwd) : undefined;
   const places = summaries.map(place);
-  // The column is as wide as the widest place in the list, and absent when no head has one yet:
-  // a column of blanks would indent every row for nothing. Below the head the column is blanks,
+  // The column is as wide as the widest place in the list, and absent when no root has one yet:
+  // a column of blanks would indent every row for nothing. On a child's row the column is blanks,
   // so the titles line up.
   const width = Math.max(0, ...places.map((name) => name?.length ?? 0));
   return summaries.map((summary, at) => {
@@ -744,10 +739,10 @@ export function rows(summaries: readonly Summary[]): SelectItem[] {
   });
 }
 
-/** Delegated roles are explicit text; coordinators need no label. */
+/** A child's role is explicit text; a root needs no label. */
 function mark({ depth, streaming, attention, role }: Summary): string {
   const state = `${dot(streaming)} ${attention ? style.warning("!") : " "}`;
-  const label = role === "worker" || role === "researcher" ? ` ${style.dim(`${role}:`)}` : "";
+  const label = role === "root" ? "" : ` ${style.dim(`${role}:`)}`;
   return `${"  ".repeat(depth)}${state}${label}`;
 }
 
@@ -768,12 +763,12 @@ export function cycle(
   return ring[(at + direction + ring.length) % ring.length];
 }
 
-/** One step of the list's home row: a line is one entry, a cascade is one block — the run that
- * starts at a kickoff — landing on the neighboring block's kickoff. */
+/** One step of the list's home row: a line is one entry, a root block is one root and its
+ * children — landing on the neighboring block's root. */
 export function stepList(
   summaries: readonly Summary[],
   current: number | undefined,
-  move: "line" | "cascade",
+  move: "line" | "root",
   direction: 1 | -1,
 ): number | undefined {
   if (summaries.length === 0) return undefined;
@@ -783,9 +778,9 @@ export function stepList(
   );
   if (move === "line")
     return summaries[(from + direction + summaries.length) % summaries.length].id;
-  const kickoffs = [...summaries.keys()].filter((index) => summaries[index].depth === 0);
-  const block = kickoffs.findLastIndex((start) => start <= from);
-  return summaries[kickoffs[(block + direction + kickoffs.length) % kickoffs.length]].id;
+  const roots = [...summaries.keys()].filter((index) => summaries[index].role === "root");
+  const block = roots.findLastIndex((start) => start <= from);
+  return summaries[roots[(block + direction + roots.length) % roots.length]].id;
 }
 
 /** Fill the transcript's earlier and gap markers without throwing away its window-aware shape. */

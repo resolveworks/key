@@ -1,13 +1,12 @@
 // A restart is the crash-recovery path: a new Harness on the same storage takes up the work the
 // first one left, and nothing it already committed happens twice.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage, FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { Harness } from "@earendil-works/pi-durable";
+import type { ConversationRecord, Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEnv } from "./git.ts";
 import {
-  cascade,
-  conversationOf,
   entries,
   type KeySetup,
   keySetup,
@@ -16,6 +15,7 @@ import {
   requestText,
   route,
   run,
+  turn,
   unanswered,
 } from "./harness.ts";
 
@@ -40,12 +40,24 @@ async function restart(
   return openKey(storage, setup, env);
 }
 
-const nameOf = (record: { readonly input: unknown }) => {
-  const input = record.input as { readonly kind?: string; readonly name?: string };
-  return input.kind === "worker" ? input.name : undefined;
-};
-const isSuccessor = (record: { readonly input: unknown }) =>
-  (record.input as { readonly kind?: string }).kind === "successor";
+/** Every conversation a task owns: the foreground children of the runs in this harness. */
+async function childConversations(harness: Harness): Promise<readonly ConversationRecord[]> {
+  return harness.commit(
+    async (tx) =>
+      (await tx.scanConversations({}, 100)).items.filter((item) => item.owner !== undefined),
+    context,
+  );
+}
+
+/** A delegation the model makes instead of editing the checkout itself. */
+function delegate(name: string, prompt: string, callId: string): AssistantMessage {
+  return fauxAssistantMessage(
+    fauxToolCall("delegate_implementation", { name, prompt }, { id: callId }),
+    {
+      stopReason: "toolUse",
+    },
+  );
+}
 
 describe("restart", () => {
   it("a direct submission resumes in the same conversation", async () => {
@@ -86,100 +98,153 @@ describe("restart", () => {
     ]);
   });
 
-  it("children and their successor survive a restart exactly once", async () => {
+  it("a running child resumes in its own conversation and answers once", async () => {
     const setup = keySetup();
     const env = new FakeEnv();
     const storage = new ReopenableStorage();
     const first = await openKey(storage, setup, env);
     opened.push(first);
-    const childA = unanswered();
-    const childB = unanswered();
-    const answering = route(fauxAssistantMessage("delegated"), {
-      "do a": childA.step,
-      "do b": childB.step,
-    });
-    setup.faux.setResponses([
-      fauxAssistantMessage(
-        [
-          fauxToolCall(
-            "delegate_implementation",
-            { name: "kid-a", prompt: "do a" },
-            { id: "call-a" },
-          ),
-          fauxToolCall(
-            "delegate_implementation",
-            { name: "kid-b", prompt: "do b" },
-            { id: "call-b" },
-          ),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      answering,
-      answering,
-      answering,
-    ]);
-    const { submission } = await run(first, "split the work");
-    const initial = await first.submission(submission.id, context);
-    if (initial === undefined) throw new Error(`no submission #${submission.id}`);
-    expect((await initial.wait(context)).status).toBe("done");
-    const minted = await vi.waitFor(async () => {
-      const records = await cascade(first);
-      expect(records.filter(isSuccessor)).toHaveLength(1);
-      return records;
-    });
-    const mintedChildren = minted.filter((record) => nameOf(record) !== undefined);
-    expect(mintedChildren.map(nameOf)).toEqual(["kid-a", "kid-b"]);
-    const conversations = new Map(
-      await Promise.all(
-        mintedChildren.map(
-          async (child) => [child.id, await conversationOf(first, child.id)] as const,
-        ),
-      ),
-    );
+    const busy = unanswered();
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("integrated once")
+        : delegate("kid", "do the work", "call-kid");
+    const step = route(parent, { "do the work": busy.step });
+    setup.faux.setResponses([step, step, step]);
+
+    const { submission, conversation: parentId } = await run(first, "split the work");
+    await busy.reached;
+    const before = await childConversations(first);
+    expect(before).toHaveLength(1);
+    const childId = before[0].id;
+    expect(
+      (await entries(first, childId)).filter((entry) => entry.kind === "pi.user"),
+    ).toHaveLength(1);
+    expect(
+      (await entries(first, childId)).filter((entry) => entry.kind === "pi.assistant"),
+    ).toEqual([]);
+    expect(
+      (await entries(first, parentId)).filter((entry) => entry.kind === "pi.tool-result"),
+    ).toEqual([]);
 
     const second = await restart(storage, first, setup, env);
     opened.push(second);
-    const finish = route(fauxAssistantMessage("successor done"), {
-      "do a": fauxAssistantMessage("child a done"),
-      "do b": fauxAssistantMessage("child b done"),
-    });
+    const finish: FauxResponseStep = (request) => {
+      if (requestText(request.messages).includes("do the work"))
+        return fauxAssistantMessage("child done");
+      if (request.messages.at(-1)?.role === "toolResult")
+        return fauxAssistantMessage("integrated once");
+      throw new Error("restart: the parent asked again instead of resuming its tool call");
+    };
     setup.faux.setResponses([finish, finish, finish]);
     second.resume();
-    const after = await vi.waitFor(async () => {
-      const current = await cascade(second);
-      expect(current).toHaveLength(minted.length);
-      for (const record of current) expect(record.state.status).toBe("terminal");
-      return current;
-    });
-    expect(after.map((record) => record.id).sort()).toEqual(
-      minted.map((record) => record.id).sort(),
+    const resumed = await second.submission(submission.id, context);
+    if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
+    expect((await resumed.wait(context)).status).toBe("done");
+
+    const after = await childConversations(second);
+    expect(after.map(({ id }) => id)).toEqual([childId]);
+    const child = await entries(second, childId);
+    expect(child.filter((entry) => entry.kind === "pi.user")).toHaveLength(1);
+    expect(child.filter((entry) => entry.kind === "pi.assistant")).toHaveLength(1);
+    expect(JSON.stringify(child)).toContain("child done");
+
+    const parentTranscript = await entries(second, parentId);
+    expect(parentTranscript.filter((entry) => entry.kind === "pi.tool-result")).toHaveLength(1);
+    expect(JSON.stringify(parentTranscript)).toContain("child done");
+    expect(JSON.stringify(parentTranscript)).toContain("integrated once");
+    const all = await second.commit(
+      async (tx) => (await tx.scanConversations({}, 100)).items,
+      context,
     );
-    const children = after.filter((record) => nameOf(record) !== undefined);
-    expect(children.map(nameOf)).toEqual(["kid-a", "kid-b"]);
-    const successors = after.filter(isSuccessor);
-    expect(successors).toHaveLength(1);
-    expect(successors[0]?.input).toMatchObject({
-      kind: "successor",
-      on: children.map((record) => record.id),
-      handoff: "delegated",
+    expect(all.filter(({ owner }) => owner === undefined).map(({ id }) => id)).toEqual([parentId]);
+  });
+
+  it("does not ask an answered child again after a restart", async () => {
+    const setup = keySetup();
+    const env = new FakeEnv();
+    const storage = new ReopenableStorage();
+    const first = await openKey(storage, setup, env);
+    opened.push(first);
+    const childB = unanswered();
+    const parent: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("integrated")
+        : fauxAssistantMessage(
+            [
+              fauxToolCall(
+                "delegate_implementation",
+                { name: "kid-a", prompt: "do a" },
+                { id: "call-a" },
+              ),
+              fauxToolCall(
+                "delegate_implementation",
+                { name: "kid-b", prompt: "do b" },
+                { id: "call-b" },
+              ),
+            ],
+            { stopReason: "toolUse" },
+          );
+    const step = route(parent, {
+      "do a": fauxAssistantMessage("child a done"),
+      "do b": childB.step,
     });
-    const opening = requestText(
-      (await entries(second, await conversationOf(second, successors[0].id))).flatMap(
-        (entry) => entry.model ?? [],
-      ),
+    setup.faux.setResponses([step, step, step]);
+
+    const { submission, conversation: parentId } = await run(first, "split the work");
+    await childB.reached;
+    let childA: ConversationRecord | undefined;
+    await vi.waitFor(
+      async () => {
+        const children = await childConversations(first);
+        expect(children).toHaveLength(2);
+        for (const child of children) {
+          const transcript = requestText(
+            (await entries(first, child.id)).flatMap((entry) => entry.model ?? []),
+          );
+          if (transcript === "do a") childA = child;
+        }
+        if (childA === undefined) throw new Error("no answered child");
+        const answered = await entries(first, childA.id);
+        expect(answered.filter((entry) => entry.kind === "pi.assistant")).toHaveLength(1);
+      },
+      { interval: 5 },
     );
-    expect(opening).toContain("<handoff>\ndelegated\n</handoff>");
-    expect(successors[0]?.state.outcome).toEqual({
-      status: "completed",
-      result: "successor done",
-    });
-    const answers = ["child a done", "child b done"];
-    for (const [index, child] of children.entries()) {
-      const original = conversations.get(child.id);
-      if (original === undefined) throw new Error(`no conversation of task #${child.id}`);
-      // A resumed child answers in the one conversation it already owned, not in a second.
-      expect(await conversationOf(second, child.id)).toBe(original);
-      expect(JSON.stringify(await entries(second, original))).toContain(answers[index]);
+    const childIds = (await childConversations(first)).map(({ id }) => id);
+
+    const second = await restart(storage, first, setup, env);
+    opened.push(second);
+    const finish: FauxResponseStep = (request) => {
+      const text = requestText(request.messages);
+      if (text.includes("do a")) return fauxAssistantMessage("child a asked twice");
+      if (text.includes("do b")) return fauxAssistantMessage("child b done");
+      if (request.messages.at(-1)?.role === "toolResult")
+        return fauxAssistantMessage("integrated after restart");
+      throw new Error("restart: the parent asked again instead of resuming its tool call");
+    };
+    setup.faux.setResponses([finish, finish, finish, finish]);
+    second.resume();
+    const resumed = await second.submission(submission.id, context);
+    if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
+    expect((await resumed.wait(context)).status).toBe("done");
+
+    expect((await childConversations(second)).map(({ id }) => id).sort()).toEqual(
+      [...childIds].sort(),
+    );
+    for (const id of childIds) {
+      const transcript = await entries(second, id);
+      expect(transcript.filter((entry) => entry.kind === "pi.user")).toHaveLength(1);
+      expect(transcript.filter((entry) => entry.kind === "pi.assistant")).toHaveLength(1);
     }
+    if (childA === undefined) throw new Error("no answered child");
+    const childATranscript = await entries(second, childA.id);
+    expect(JSON.stringify(childATranscript)).not.toContain("asked twice");
+
+    const parentTranscript = await entries(second, parentId);
+    expect(parentTranscript.filter((entry) => entry.kind === "pi.tool-result")).toHaveLength(2);
+    const delivered = JSON.stringify(parentTranscript);
+    expect(delivered.split("child a done")).toHaveLength(2);
+    expect(delivered).toContain("child b done");
+    expect(delivered).toContain("integrated after restart");
   });
 });

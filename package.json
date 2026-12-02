@@ -1,7 +1,7 @@
 {
   "name": "@resolveworks/key",
   "version": "0.1.1",
-  "description": "A durable host and terminal client for cascades of coding agents",
+  "description": "A durable host and terminal client for coding conversations with subagents",
   "license": "AGPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@12.23.0",

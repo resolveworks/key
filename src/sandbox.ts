@@ -36,7 +36,7 @@ export function loadSandboxManifest(file = sandboxFile()): SandboxManifest {
 
 export type Sandbox = { readonly connection: Connection; readonly env: RemoteExecutionEnv };
 
-/** Where a conversation's sandbox comes from: the host's private tmp root and its role in the cascade. */
+/** Per-conversation isolation and workspace access. */
 export type SandboxOptions = {
   /** The host process's private tmp root: a conversation's `/tmp` lives below it. */
   readonly tmp: string;

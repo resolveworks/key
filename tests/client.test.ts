@@ -10,23 +10,31 @@ import { style } from "../src/theme.ts";
 const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
   id,
   title: `task ${id}`,
-  role: "kickoff",
+  role: "root",
   cwd: "/key/repo",
   depth,
   streaming,
   attention,
 });
 
-/** A delegated child's conversation, as the host lists it: depth 1 under its kickoff, its cwd the
+/** A delegated child's conversation, as the host lists it: depth 1 under its root, its cwd the
  * worktree its name minted — elsewhere than the checkout it was cut from. */
-const child = (id: number, name: string, attention = false): Summary => ({
-  ...summary(id, attention, 1),
+const child = (id: number, name: string, attention = false, streaming = false): Summary => ({
+  ...summary(id, attention, 1, streaming),
   role: "worker",
   title: name,
   cwd: `/key/worktrees/${name}`,
 });
 
-// The host lists by cascade, newest kickoff first; only conversations that need a human join the
+/** A researcher's conversation, as the host lists it: depth 1 under its root, in the root's own
+ * directory. */
+const researcherChild = (id: number, name: string, attention = false): Summary => ({
+  ...summary(id, attention, 1),
+  role: "researcher",
+  title: name,
+});
+
+// The host lists by root block, newest root first; only conversations that need a human join the
 // ring. The composer joins it too only while a trajectory is being written in it — an empty
 // `/new` is no place at all.
 const summaries = [summary(5, true), summary(4, false), summary(3, true), summary(1, true)];
@@ -47,10 +55,15 @@ describe("cycle", () => {
     expect(cycle(summaries, 1, -1, draft)).toBe(3);
   });
 
-  test("the ring follows the tree, crossing cascade blocks whole", () => {
-    // Two cascades, newest kickoff's block first: each kickoff with an attention child beneath it.
-    const tree = [summary(2, true), summary(5, true, 1), summary(1, true), summary(3, true, 1)];
-    expect(cycle(tree, 5, 1, draft)).toBe(1); // off the top cascade into the older one
+  test("the ring follows the list's order across root blocks", () => {
+    // Two root blocks, newest first: each root with an attention child beneath it.
+    const tree = [
+      summary(2, true),
+      child(5, "five", true),
+      summary(1, true),
+      child(3, "three", true),
+    ];
+    expect(cycle(tree, 5, 1, draft)).toBe(1); // off the newer block into the older one
     expect(cycle(tree, 3, 1, draft)).toBe("new"); // off the oldest, onto the composer
   });
 
@@ -86,13 +99,12 @@ describe("cycle", () => {
 });
 
 describe("stepList", () => {
-  // Three cascades, newest kickoff's block first: kickoffs 7, 2, and 1, the first two levels deep.
+  // Three root blocks, newest first: roots 7, 2, and 1, each followed by its children.
   const tree = [
     summary(7, false),
-    summary(6, false, 1),
-    summary(5, false, 2),
+    child(6, "six"),
     summary(2, false),
-    summary(4, false, 1),
+    child(4, "four"),
     summary(1, false),
   ];
 
@@ -103,27 +115,28 @@ describe("stepList", () => {
     expect(stepList(tree, 7, "line", -1)).toBe(1); // off the top onto the bottom
   });
 
-  test("y and o step one cascade, landing on the kickoff, wrapping both ways", () => {
-    expect(stepList(tree, 4, "cascade", -1)).toBe(7); // deep in a block, onto the one before it
-    expect(stepList(tree, 5, "cascade", -1)).toBe(1); // the newest wraps to the oldest
-    expect(stepList(tree, 2, "cascade", -1)).toBe(7);
-    expect(stepList(tree, 1, "cascade", -1)).toBe(2);
-    expect(stepList(tree, 7, "cascade", 1)).toBe(2);
-    expect(stepList(tree, 4, "cascade", 1)).toBe(1);
-    expect(stepList(tree, 1, "cascade", 1)).toBe(7); // the oldest wraps to the newest
+  test("y and o step one root block, landing on its root, wrapping both ways", () => {
+    expect(stepList(tree, 4, "root", -1)).toBe(7); // a child in a block, onto the block before it
+    expect(stepList(tree, 6, "root", -1)).toBe(1); // a child wraps to the oldest root
+    expect(stepList(tree, 6, "root", 1)).toBe(2); // a child onto the next root
+    expect(stepList(tree, 2, "root", -1)).toBe(7);
+    expect(stepList(tree, 1, "root", -1)).toBe(2);
+    expect(stepList(tree, 7, "root", 1)).toBe(2);
+    expect(stepList(tree, 4, "root", 1)).toBe(1);
+    expect(stepList(tree, 1, "root", 1)).toBe(7); // the oldest wraps to the newest
   });
 
-  test("a lone cascade is its own neighbor: both ways land on its kickoff", () => {
-    const one = [summary(3, false), summary(2, false, 1)];
-    expect(stepList(one, 2, "cascade", -1)).toBe(3);
-    expect(stepList(one, 3, "cascade", 1)).toBe(3);
+  test("a lone root block is its own neighbor: both ways land on its root", () => {
+    const one = [summary(3, false), child(2, "two")];
+    expect(stepList(one, 2, "root", -1)).toBe(3);
+    expect(stepList(one, 3, "root", 1)).toBe(3);
   });
 
   test("with nothing selected it starts from the top; with nothing listed, nowhere to go", () => {
     expect(stepList(tree, undefined, "line", 1)).toBe(6);
-    expect(stepList(tree, undefined, "cascade", 1)).toBe(2);
+    expect(stepList(tree, undefined, "root", 1)).toBe(2);
     expect(stepList([], undefined, "line", 1)).toBeUndefined();
-    expect(stepList([], 3, "cascade", -1)).toBeUndefined();
+    expect(stepList([], 3, "root", -1)).toBeUndefined();
   });
 });
 
@@ -145,7 +158,7 @@ describe("rows", () => {
     expect(labels(listed).some((label) => label.includes("1234"))).toBe(false);
   });
 
-  test("the place is the head's own directory; the rows below it are blanks of the same width", () => {
+  test("the place is the root's own directory; the rows below it are blanks of the same width", () => {
     const listed = [
       { ...summary(9, false), title: "rework the /list rows" },
       { ...child(10, "list-rows"), title: "does SelectList paint descriptions?" },
@@ -159,7 +172,7 @@ describe("rows", () => {
     expect(labels(listed).some((label) => label.includes("worktrees"))).toBe(false);
   });
 
-  test("two cascades in one directory both say its place, and their titles start together", () => {
+  test("two roots in one directory both say its place, and their titles start together", () => {
     const listed = [
       { ...summary(9, false), cwd: "/key/elsewhere", title: "the newer" },
       child(10, "late"),
@@ -192,23 +205,20 @@ describe("rows", () => {
   });
 
   test("the dot streams and the bang asks; the bang's empty slot keeps the title in its column", () => {
-    const head = summary(1, false);
-    const quiet = labels([head, { ...summary(6, false, 1, true), title: "quiet" }])[1];
-    const asked = labels([head, { ...summary(7, true, 1, true), title: "asked" }])[1];
-    expect(quiet).toBe(`        ${dot(true)}   quiet`);
-    expect(asked).toBe(`        ${dot(true)} ${warning} asked`);
+    const root = summary(1, false);
+    const quiet = labels([root, child(6, "quiet", false, true)])[1];
+    const asked = labels([root, child(7, "asked", true, true)])[1];
+    expect(quiet).toBe(`        ${dot(true)}   ${worker} quiet`);
+    expect(asked).toBe(`        ${dot(true)} ${warning} ${worker} asked`);
     expect(start(quiet, "quiet")).toBe(start(asked, "asked"));
-    // Deeper rows indent their mark, and only their mark.
-    const deep = labels([head, { ...summary(8, false, 2), title: "deep" }])[1];
-    expect(deep).toBe(`${" ".repeat(10)}${dot(false)}   deep`);
   });
 
   test("delegated roles are readable labels ahead of the title", () => {
     // The label is the role the host assigned, never something a title suggests: a worker named
     // after an investigation is still a worker, and a researcher asked a question is a researcher.
     const listed: readonly Summary[] = [
-      { ...summary(1, false, 1), role: "worker", title: "investigate-the-list" },
-      { ...summary(2, false, 1), role: "researcher", title: "does SelectList paint descriptions?" },
+      child(1, "investigate-the-list"),
+      researcherChild(2, "does SelectList paint descriptions?"),
     ];
     expect(labels(listed)).toEqual([
       `  ${dot(false)}   ${worker} investigate-the-list`,
@@ -216,34 +226,30 @@ describe("rows", () => {
     ]);
   });
 
-  test("a kickoff and a successor have no role label or reserved role column", () => {
-    // Only a delegation says what a conversation is for; a kickoff and the successor deciding after
-    // its children coordinate, so a mark there would claim work they were not started for.
+  test("a root has no role label or reserved role column", () => {
     const listed: readonly Summary[] = [
-      { ...summary(1, false), title: "kick off" },
+      { ...summary(1, false), title: "first root" },
       { ...child(2, "list-rows"), title: "list-rows" },
-      { ...summary(3, false, 1), role: "successor", title: "kick off" },
+      { ...summary(3, false), title: "second root" },
     ];
     const drawn = labels(listed);
     expect(drawn).toEqual([
-      `${style.dim("repo")}  ${dot(false)}   kick off`,
+      `${style.dim("repo")}  ${dot(false)}   first root`,
       `        ${dot(false)}   ${worker} list-rows`,
-      `        ${dot(false)}   kick off`,
+      `${style.dim("repo")}  ${dot(false)}   second root`,
     ]);
-    // Coordinator titles start where delegated role labels start, without padding for absent labels.
-    expect(start(drawn[2], "kick off")).toBe(start(drawn[1], "worker:"));
   });
 
   test("a delegated row keeps its streaming dot and its bang", () => {
-    const head = summary(1, false);
+    const root = summary(1, false);
     const listed: readonly Summary[] = [
-      head,
-      { ...summary(2, true, 1, true), role: "researcher", title: "asked" },
+      root,
+      { ...researcherChild(2, "asked", true), streaming: true },
     ];
     expect(labels(listed)[1]).toBe(`        ${dot(true)} ${warning} ${researcher} asked`);
   });
 
-  test("while no head has a directory, no place column and no gap precede the mark", () => {
+  test("while no root has a directory, no place column and no gap precede the mark", () => {
     expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual([`${dot(false)}   task 1`]);
   });
 
@@ -268,15 +274,15 @@ describe("freshCwd", () => {
 });
 
 describe("inheritCwd", () => {
-  test("a conversation in its own checkout hands that checkout", () => {
+  test("a root hands its own directory", () => {
     expect(inheritCwd([summary(1, true), child(2, "fix")], 1)).toBe("/key/repo");
   });
 
-  test("a child hands its cascade's kickoff, not its worktree", () => {
+  test("a child hands its root's directory, not its worktree", () => {
     expect(inheritCwd([summary(1, true), child(2, "fix")], 2)).toBe("/key/repo");
   });
 
-  test("a child hands its own cascade's kickoff, not the newer block's", () => {
+  test("a child hands its own root's directory, not the newer block's", () => {
     const listed = [
       { ...summary(9, true), cwd: "/key/other" },
       child(10, "late"),

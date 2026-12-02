@@ -10,13 +10,13 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { AgentState, ConversationView, EntryRecord } from "@earendil-works/pi-durable";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { api } from "../src/api.ts";
 import { dataDir } from "../src/config.ts";
 import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
-import { KICKOFF_INSTRUCTIONS, SUCCESSOR_INSTRUCTIONS } from "../src/system.ts";
+import { AGENT_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import {
   hostSetup,
   openHost,
@@ -26,6 +26,12 @@ import {
   turn,
   unanswered,
 } from "./harness.ts";
+
+// Worker checkouts are fake; the sandbox's synchronous git probe must use the same fake.
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFileSync: (await import("./git.ts")).fakeExecFileSync,
+}));
 
 /** One transcript frame: the conversation's view, and what its footer needs beyond it. */
 type Transcript = {
@@ -263,34 +269,31 @@ describe("host", () => {
     expect((await setThinking("conversation", "low")).status).toBe(202);
     expect((await setThinking("child", "minimal")).status).toBe(202);
 
-    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await runId("kick off");
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
     await list.close();
 
     expect((await agentOf(idOf(listed, "kick off")))?.model?.modelId).toBe("deepseek-chat");
     expect((await agentOf(idOf(listed, "a")))?.model?.modelId).toBe("deepseek-flash");
-    // The child starts on the child default; the successor continues on the conversation's.
-    expect((await agentOf(heirOf(listed).id))?.model?.modelId).toBe("deepseek-chat");
     expect((await agentOf(idOf(listed, "kick off")))?.thinkingLevel).toBe("low");
     expect((await agentOf(idOf(listed, "a")))?.thinkingLevel).toBe("minimal");
-    expect((await agentOf(heirOf(listed).id))?.thinkingLevel).toBe("low");
   });
 
-  test("a kickoff and its successor run with their own instructions", async () => {
-    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+  test("a root and its child run with their own instructions", async () => {
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await runId("kick off");
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
     await list.close();
 
-    const kickoff = idOf(listed, "kick off");
-    const successor = heirOf(listed).id;
-    expect((await agentOf(kickoff))?.instructions).toBe(KICKOFF_INSTRUCTIONS);
-    expect((await agentOf(successor))?.instructions).toBe(SUCCESSOR_INSTRUCTIONS);
+    const root = idOf(listed, "kick off");
+    const child = idOf(listed, "a");
+    expect((await agentOf(root))?.instructions).toBe(AGENT_INSTRUCTIONS);
+    expect((await agentOf(child))?.instructions).toBe(WORKER_INSTRUCTIONS);
 
     const rendered = (records: readonly EntryRecord[]): string =>
       records
@@ -301,11 +304,8 @@ describe("host", () => {
           return typeof instructions === "string" ? [instructions] : [];
         })
         .join("\n");
-    const kickoffPrompt = rendered(await answered(kickoff, "a is on its way"));
-    const successorPrompt = rendered(await answered(successor, "summed"));
-    expect(kickoffPrompt).toContain(KICKOFF_INSTRUCTIONS.trim());
-    expect(successorPrompt).toContain(SUCCESSOR_INSTRUCTIONS.trim());
-    expect(successorPrompt).not.toContain(KICKOFF_INSTRUCTIONS.trim());
+    expect(rendered(await answered(root, "summed"))).toContain(AGENT_INSTRUCTIONS.trim());
+    expect(rendered(await answered(child, "a answers"))).toContain(WORKER_INSTRUCTIONS.trim());
   });
 
   test("the thinking defaults are clamped to each conversation's model", async () => {
@@ -313,11 +313,11 @@ describe("host", () => {
     expect((await setThinking("child", "xhigh")).status).toBe(202);
     await host.setModelDefault("child", { provider: "deepseek", modelId: "deepseek-plain" });
 
-    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await run("kick off");
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
     await list.close();
 
     // The fake reasoning model supports high but not xhigh; the plain one supports only off.
@@ -403,7 +403,7 @@ describe("host", () => {
   });
 
   test("a restarted host lists the same conversations with their opening titles", async () => {
-    // One storage across two hosts: the opening transcript entry names the cascade after restart.
+    // One storage across two hosts: the opening transcript entry names the root after restart.
     // Closing a Session closes its storage, so the second opening reopens the same in-memory one.
     const storage = new ReopenableStorage();
     const setup = hostSetup(faux, storage);
@@ -422,7 +422,7 @@ describe("host", () => {
       {
         id,
         title: "say hello",
-        role: "kickoff",
+        role: "root",
         cwd: cwd,
         depth: 0,
         streaming: false,
@@ -437,10 +437,9 @@ describe("host", () => {
     await second.close();
   });
 
-  test("a restarted host's first list carries the recovered cascade", async () => {
+  test("a restarted host's first list carries the recovered run", async () => {
     // A run still in flight when the host died recovers as live: the list the reopened host
-    // publishes at open must say streaming and not flag, which takes the graph the watch
-    // recovered, not the empty one the field starts as.
+    // publishes at open says streaming and does not flag.
     const storage = new ReopenableStorage();
     const setup = hostSetup(faux, storage);
 
@@ -459,7 +458,7 @@ describe("host", () => {
       {
         id,
         title: "say hello",
-        role: "kickoff",
+        role: "root",
         cwd: cwd,
         depth: 0,
         streaming: true,
@@ -493,7 +492,7 @@ describe("host", () => {
     expect(listed[0]).toMatchObject({ id, title: "say hello" });
   });
 
-  test("a fork inherits the history to its entry and lists as its own cascade", async () => {
+  test("a fork inherits the history to its entry and lists as its own root", async () => {
     const list = await openList();
     faux.setResponses([fauxAssistantMessage("hello"), fauxAssistantMessage("hello again")]);
     const source = await runId("say hello");
@@ -516,7 +515,7 @@ describe("host", () => {
     expect(faux.state.callCount).toBe(calls);
     expect((await host.entries(source, { order: "ascending" }, 100)).items).toEqual(history);
 
-    // The fork is an independent cascade, listed without a prompt of its own: it is named by the
+    // The fork is an independent root, listed without a prompt of its own: it is named by the
     // one it inherited, at the top level rather than beneath its source.
     const listed = await list.until((frame: readonly Summary[]) =>
       frame.some(({ id }) => id === fork),
@@ -524,6 +523,7 @@ describe("host", () => {
     await list.close();
     expect(listed.find(({ id }) => id === fork)).toMatchObject({
       title: "say hello",
+      role: "root",
       cwd: cwd,
       depth: 0,
       streaming: false,
@@ -593,7 +593,7 @@ describe("host", () => {
       model: { provider: "deepseek", modelId: "deepseek-flash" },
       cwd: cwd,
       thinkingLevel: "high",
-      instructions: KICKOFF_INSTRUCTIONS,
+      instructions: AGENT_INSTRUCTIONS,
     });
     await watch.stop();
 
@@ -636,28 +636,26 @@ describe("host", () => {
     expect(await invalid.text()).toContain("/at");
   });
 
-  test("a delegating kickoff lists its worker by name and its successor by the question", async () => {
-    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+  test("a delegating root lists its worker by name beneath it", async () => {
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await runId("kick off");
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
+    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 2));
     await list.close();
 
-    // A kickoff is its question, a worker its name, and a successor continues the question; the
-    // role each row wears comes from the task that minted its conversation, not from its title.
+    // A root is its question; a worker is its name, and the role comes from the tool that owns it.
     expect(listed.map(({ title, depth, role }) => ({ title, depth, role }))).toEqual([
-      { title: "kick off", depth: 0, role: "kickoff" },
+      { title: "kick off", depth: 0, role: "root" },
       { title: "a", depth: 1, role: "worker" },
-      { title: "kick off", depth: 1, role: "successor" },
     ]);
-    // The child's conversation lists beneath its kickoff.
+    // The child's conversation lists beneath its root.
     expect(listed[1].id).toBeGreaterThan(listed[0].id);
     // The child's worktree is keyed by the delegate call's task id under the key data directory.
     expect(listed[1].cwd).toContain(`${join(dataDir(), "worktrees")}/`);
   });
 
-  test("a researcher is named by the question it was asked, and keeps its kickoff's place", async () => {
+  test("a researcher is named by the question it was asked and keeps its root's place", async () => {
     const delegated = fauxAssistantMessage(
       [
         fauxToolCall("delegate_research", {
@@ -667,74 +665,74 @@ describe("host", () => {
       ],
       { stopReason: "toolUse" },
     );
-    const answer = route(fauxAssistantMessage("nothing left to do"), {
+    const answer = route(turn("nothing left to do"), {
       "does SelectList paint descriptions?": fauxAssistantMessage("yes, in its right column"),
     });
-    faux.setResponses([delegated, answer, answer, answer]);
+    faux.setResponses([delegated, answer, answer]);
     const list = await openList();
     await runId("research the list");
     const listed = await list.until(
-      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
+      (frame: readonly Summary[]) =>
+        allTitled(frame, 2) && frame.some(({ role, attention }) => role === "root" && attention),
     );
     await list.close();
 
-    // The successor carries the cascade's question, not the child that fed it — and it wears the
-    // successor's role, so no row reads as the researcher it received.
+    // The root carries the question; the researcher wears its own role and title.
     expect(listed.map(({ title, attention, role }) => ({ title, attention, role }))).toEqual([
-      { title: "research the list", attention: false, role: "kickoff" },
+      { title: "research the list", attention: true, role: "root" },
       { title: "does SelectList paint descriptions?", attention: false, role: "researcher" },
-      { title: "research the list", attention: true, role: "successor" },
     ]);
-    // A researcher reads where its kickoff runs; only a worker gets a worktree of its own.
+    // A researcher reads where its root runs, with the researcher's read-only instructions.
     expect(listed[1].cwd).toBe(cwd);
+    expect((await agentOf(listed[1].id))?.instructions).toBe(RESEARCHER_INSTRUCTIONS);
   });
 
-  test("a settled kickoff that yielded is quiet while its child's run streams", async () => {
+  test("a root stays live while its child runs, then asks for attention", async () => {
     const child = held("a answers");
-    const answer = route(turn("a is on its way"), { "task for a": child.step });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+    const answer = route(turn("summed"), { "task for a": child.step });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await runId("kick off");
     await child.asked;
-    // The kickoff ended, yielding to the child it started; the child's own run is in flight.
-    const listed = await list.until(
+    const running = await list.until(
       (frame: readonly Summary[]) =>
-        frame.some(({ title, streaming }) => title === "kick off" && !streaming) &&
-        frame.some(({ title, streaming }) => title === "a" && streaming),
+        frame.some(({ role, streaming }) => role === "root" && streaming) &&
+        frame.some(({ role, streaming }) => role === "worker" && streaming),
     );
     child.release();
-    // The successor it yields to ends the cascade; nothing is cut off by closing the host.
-    await list.until(
-      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
+    const listed = await list.until(
+      (frame: readonly Summary[]) =>
+        allTitled(frame, 2) && frame.some(({ role, attention }) => role === "root" && attention),
     );
     await list.close();
 
-    // The yielded kickoff asks nothing of anyone: the dot on the child is the whole story.
-    expect(
-      listed.map(({ title, streaming, attention }) => ({ title, streaming, attention })),
-    ).toEqual([
-      { title: "kick off", streaming: false, attention: false },
-      { title: "a", streaming: true, attention: false },
+    // The root waits on its child; both rows say their own run is in flight.
+    expect(running.map(({ role, streaming }) => ({ role, streaming }))).toEqual([
+      { role: "root", streaming: true },
+      { role: "worker", streaming: true },
+    ]);
+    // The child's result returns to the root, so only the root asks for attention.
+    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
+      { title: "kick off", attention: true },
+      { title: "a", attention: false },
     ]);
   });
 
-  test("a settled cascade leaves attention on its final heir alone", async () => {
-    const answer = route(turn("a is on its way"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer, turn("summed")]);
+  test("only the root gets attention when it ends", async () => {
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
     const list = await openList();
     await runId("kick off");
     const listed = await list.until(
-      (frame: readonly Summary[]) => frame.length === 3 && frame.at(-1)?.attention === true,
+      (frame: readonly Summary[]) =>
+        allTitled(frame, 2) && frame.some(({ role, attention }) => role === "root" && attention),
     );
     await list.close();
 
-    // The parent yielded to its heir, which carries the cascade's question. Only it is left.
     expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
-      { title: "kick off", attention: false },
-      { title: "a", attention: false },
       { title: "kick off", attention: true },
+      { title: "a", attention: false },
     ]);
-    expect(heirOf(listed).id).toBe(listed[2].id);
   });
 
   test("a run that ends without an answer needs attention", async () => {
@@ -829,93 +827,64 @@ describe("host", () => {
     await list.close();
   });
 
-  test("interleaved cascades hold one block each by their kickoff, not their newest", async () => {
+  test("interleaved roots keep one block each by their root, not their newest child", async () => {
     const child = held("a answers");
-    const second: FauxResponseStep = (request) => {
-      if (requestText(request.messages).includes("Successor of conversation"))
-        return turn("the second summed");
-      return request.messages.at(-1)?.role === "toolResult"
-        ? turn("the second heir")
-        : turn("the second delegates b.", ["b"]);
-    };
     const first: FauxResponseStep = (request) =>
-      requestText(request.messages).includes("Successor of conversation")
+      request.messages.at(-1)?.role === "toolResult"
         ? turn("the first summed")
-        : turn("the first heir");
-    const answer = route(first, {
+        : turn("the first delegates a.", ["a"]);
+    const second: FauxResponseStep = (request) =>
+      request.messages.at(-1)?.role === "toolResult"
+        ? turn("the second summed")
+        : turn("the second delegates b.", ["b"]);
+    const step = route(turn("unexpected"), {
+      "the first": first,
+      "the second": second,
       "task for a": child.step,
       "task for b": turn("b answers"),
-      "the second": second,
     });
-    faux.setResponses([
-      turn("the first delegates a.", ["a"]),
-      answer,
-      answer,
-      answer,
-      answer,
-      answer,
-      answer,
-      answer,
-    ]);
+    faux.setResponses(Array.from({ length: 8 }, () => step));
     const list = await openList();
     await runId("the first");
     await child.asked;
     await runId("the second");
 
-    // The second kickoff is the newer, so its block leads while the first's child is held.
-    const midway = await list.until((frame: readonly Summary[]) => allTitled(frame, 5));
-    expect(midway.map(({ title }) => title)).toEqual([
-      "the second",
-      "b",
-      "the second", // the second cascade's successor, carrying its question
-      "the first",
-      "a",
+    // The second root is newer, so its block leads while the first's child is held.
+    const midway = await list.until(
+      (frame: readonly Summary[]) =>
+        allTitled(frame, 4) &&
+        frame.some(
+          ({ title, role, streaming }) => title === "the first" && role === "root" && streaming,
+        ) &&
+        frame.some(
+          ({ title, role, streaming }) => title === "b" && role === "worker" && !streaming,
+        ),
+    );
+    expect(midway.map(({ title, depth }) => ({ title, depth }))).toEqual([
+      { title: "the second", depth: 0 },
+      { title: "b", depth: 1 },
+      { title: "the first", depth: 0 },
+      { title: "a", depth: 1 },
     ]);
+    const firstRoot = midway.find(({ title }) => title === "the first");
+    if (firstRoot === undefined) throw new Error("the first root left the list");
 
     child.release();
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 6));
+    const listed = await list.until(
+      (frame: readonly Summary[]) =>
+        frame.length === 4 && frame.some(({ id, attention }) => id === firstRoot.id && attention),
+    );
     await list.close();
 
-    // The first's successor arrives after every conversation above, and still its block stays
-    // below: a block answers to its kickoff, not to the newest conversation in it.
+    // The first's child arrives after every conversation above, and still its block stays below:
+    // a block answers to its root, not to the newest conversation in it.
     expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
       { title: "the second", depth: 0 },
       { title: "b", depth: 1 },
-      { title: "the second", depth: 1 },
       { title: "the first", depth: 0 },
       { title: "a", depth: 1 },
-      { title: "the first", depth: 1 },
     ]);
-    expect(listed[3].id).toBeLessThan(listed[0].id);
-    expect(listed[5].id).toBeGreaterThan(listed[2].id);
-  });
-
-  test("a successor lists after its run's children, with its own children beneath it", async () => {
-    const firstAnswer = route(turn("the first heir"), { "task for a": turn("a answers") });
-    const secondAnswer = route(turn("the second heir"), { "task for b": turn("b answers") });
-    faux.setResponses([
-      turn("I delegate a.", ["a"]),
-      firstAnswer,
-      firstAnswer,
-      turn("the successor delegates b.", ["b"]),
-      secondAnswer,
-      secondAnswer,
-      turn("summed"),
-    ]);
-    const list = await openList();
-    await runId("kick off");
-    const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 5));
-    await list.close();
-
-    // Both waves carry the cascade's question: a successor is the cascade continuing, not its
-    // children restated.
-    expect(listed.map(({ title, depth }) => ({ title, depth }))).toEqual([
-      { title: "kick off", depth: 0 },
-      { title: "a", depth: 1 },
-      { title: "kick off", depth: 1 },
-      { title: "b", depth: 2 },
-      { title: "kick off", depth: 2 },
-    ]);
+    expect(listed[2].id).toBeLessThan(listed[0].id);
   });
 
   test("a transcript streams its view and the stats the view cannot carry", async () => {
@@ -1072,18 +1041,6 @@ describe("host", () => {
     const summary = listed.find((candidate) => candidate.title === title);
     if (summary === undefined) throw new Error(`no conversation titled ${title}`);
     return summary.id;
-  }
-
-  /** The newest successor row in a list: below a head, and carrying that head's title as the
-   * cascade's question. */
-  function heirOf(listed: readonly Summary[]): Summary {
-    const heir = listed.findLast((summary, at) => {
-      if (summary.depth === 0) return false;
-      const head = listed.slice(0, at).findLast(({ depth }) => depth === 0);
-      return head?.title === summary.title;
-    });
-    if (heir === undefined) throw new Error("the list shows no successor");
-    return heir;
   }
 
   /** Resolve with a conversation's history once its newest answer says `text`: an answer entry

@@ -17,14 +17,7 @@ import { dataDir } from "../src/config.ts";
 import { WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { ensureWorker } from "../src/worker.ts";
 import { fakeGit, gitCalls, REPO, resetGit, setGitRefs } from "./git.ts";
-import {
-  CONVERSATION_TASK,
-  conversationOf,
-  keySetup,
-  MODEL,
-  openKey,
-  requestText,
-} from "./harness.ts";
+import { keySetup, openKey, requestText, run } from "./harness.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -40,7 +33,7 @@ describe("ensureWorker", () => {
     ]);
   });
 
-  it("checks out the branch an earlier cascade left instead of cutting a new one", async () => {
+  it("checks out the branch an earlier run left instead of cutting a new one", async () => {
     setGitRefs("kept-commit\n");
     const path = await ensureWorker("x", 7 as TaskId, fakeGit, REPO);
     expect(gitCalls()).toContainEqual(["worktree", "add", "--quiet", path, "worker/x"]);
@@ -74,48 +67,44 @@ describe("ensureWorker", () => {
 describe("a worker's run", () => {
   const harnesses: Harness[] = [];
 
+  beforeEach(resetGit);
+
   afterEach(async () => {
     for (const harness of harnesses.splice(0)) await harness.close(context);
   });
 
+  /** Every conversation a task owns: the foreground children of the runs in this harness. */
+  async function childConversations(harness: Harness): Promise<readonly ConversationRecord[]> {
+    return harness.commit(
+      async (tx) =>
+        (await tx.scanConversations({}, 100)).items.filter((item) => item.owner !== undefined),
+      context,
+    );
+  }
+
   async function runWorker(name: string): Promise<{
     readonly harness: Harness;
-    readonly task: TaskId;
     readonly conversation: ConversationRecord;
   }> {
     const setup = keySetup();
     const answer: FauxResponseStep = (request) => {
-      const text = requestText(request.messages);
-      if (text.includes("Successor of conversation") || text.includes("ask the worker"))
-        return fauxAssistantMessage("done");
+      if (requestText(request.messages).includes("ask the worker"))
+        return fauxAssistantMessage("worker report");
       if (request.messages.at(-1)?.role === "toolResult")
         return fauxAssistantMessage("parent done");
       return fauxAssistantMessage(
         fauxToolCall("delegate_implementation", { name, prompt: "ask the worker" }),
-        {
-          stopReason: "toolUse",
-        },
+        { stopReason: "toolUse" },
       );
     };
-    setup.faux.setResponses([answer, answer, answer, answer]);
+    setup.faux.setResponses([answer, answer, answer]);
     const harness = await openKey(new MemoryStorage(), setup);
     harnesses.push(harness);
-    const root = await harness.root(context, { agent: { model: MODEL, cwd: REPO } });
-    const submission = await root.submit({ type: "input", content: "start the worker" }, context);
+    const { submission } = await run(harness, "start the worker");
     expect((await submission.wait(context)).status).toBe("done");
-    const task = await harness.commit(async (tx) => {
-      const records = await tx.scanTasks({ kind: CONVERSATION_TASK }, 100);
-      const child = records.items.find((record) => {
-        const input = record.input as { readonly kind?: string; readonly name?: string };
-        return input.kind === "worker" && input.name === name;
-      });
-      if (child === undefined) throw new Error(`no worker ${name}`);
-      return child.id;
-    }, context);
-    await harness.waitForTask(task, context);
-    const conversation = await harness.conversation(await conversationOf(harness, task), context);
-    if (conversation === undefined) throw new Error(`no conversation for task #${task}`);
-    return { harness, task, conversation };
+    const children = await childConversations(harness);
+    if (children.length !== 1) throw new Error(`expected one worker, got ${children.length}`);
+    return { harness, conversation: children[0] };
   }
 
   async function agentState(
@@ -127,12 +116,22 @@ describe("a worker's run", () => {
     return watch?.value.docs["pi.agent"] as AgentState | undefined;
   }
 
-  it("runs inside its worktree", async () => {
+  it("runs inside its worktree and retires the checkout after its report", async () => {
     const { harness, conversation } = await runWorker("fix-the-bug");
     const agent = await agentState(harness, conversation.id);
-    const tools = await harness.commit((tx) => tx.scanTasks({ kind: "pi.tool" }, 100), context);
-    expect(tools.items).toHaveLength(1);
-    expect(agent?.cwd).toBe(join(dataDir(), "worktrees", String(tools.items[0].id)));
+    if (conversation.owner === undefined) throw new Error("the worker is not task-owned");
+    const path = join(dataDir(), "worktrees", String(conversation.owner.taskId));
+    expect(agent?.cwd).toBe(path);
     expect(agent?.instructions).toBe(WORKER_INSTRUCTIONS);
+    expect(gitCalls()).toContainEqual([
+      "worktree",
+      "add",
+      "--quiet",
+      "-b",
+      "worker/fix-the-bug",
+      path,
+      "HEAD",
+    ]);
+    expect(gitCalls()).toContainEqual(["worktree", "remove", "--force", path]);
   });
 });

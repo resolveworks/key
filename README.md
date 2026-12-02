@@ -4,18 +4,16 @@ Key is my personal harness for coding agents: a durable host and a terminal
 client for starting, steering, and observing work. It is a serious playground,
 built to evolve with me as I learn how I want to direct agents.
 
-## The idea
+## Working with subagents
 
-Key organizes work as cascades of fresh contexts. A kickoff forms the task with
-the user and can delegate independent implementation to workers or start
-researchers to investigate questions. When that run finishes, a fresh successor
-takes over, waits for those children to settle, receives their results, and
-decides whether to integrate, continue, or answer. The cascade continues for as
-long as it keeps starting children.
+The agent you talk to stays with the task. It can do the work itself or delegate
+independent assignments in parallel. A worker commits changes on a branch in its
+own git worktree; a researcher investigates in a read-only checkout. Each returns
+its report as a tool result in the conversation where you asked. The agent can
+inspect a worker’s branch, integrate changes, and answer you there.
 
-Information flows forward rather than accumulating in one ever-growing
-conversation. A successor starts with the work and findings before it, not a
-copy of every transcript.
+Open the conversation list to see each subagent’s transcript under its parent.
+Stopping the parent also stops its active subagents.
 
 ## Host and clients
 

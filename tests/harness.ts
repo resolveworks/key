@@ -27,15 +27,13 @@ import {
   type Registry,
   type Storage,
   type Submission,
-  type TaskId,
-  type TaskRecord,
 } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
 import { ModelDefaultsDoc } from "../src/models.ts";
-import { CONVERSATION_TASK, type ConversationTaskInput, keySystem } from "../src/system.ts";
+import { keySystem } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -70,8 +68,6 @@ export function keySetup(): KeySetup {
   return { faux, models, registry };
 }
 
-export { CONVERSATION_TASK };
-
 /** Open one host process's Harness over `storage`; closing it and opening another on the same setup is a restart. */
 export async function openKey(
   storage: Storage,
@@ -88,7 +84,7 @@ export async function openKey(
     },
     context,
   );
-  // Every cascade child runs the faux model, as a host whose defaults are set does.
+  // Every foreground child runs the faux model, as a host whose defaults are set does.
   await harness.commit(async (tx) => {
     (await tx.doc(ModelDefaultsDoc)).child = { ...MODEL };
   }, context);
@@ -163,33 +159,6 @@ export async function run(
   return { submission, conversation: conversation.id };
 }
 
-export type ConversationTaskRecord = TaskRecord<ConversationTaskInput, unknown, string>;
-
-/** Every conversation task committed so far, in ID order. */
-export async function cascade(harness: Harness): Promise<readonly ConversationTaskRecord[]> {
-  const records: ConversationTaskRecord[] = [];
-  await harness.commit(async (tx) => {
-    const page = await tx.scanTasks({ kind: CONVERSATION_TASK }, 256);
-    if (page.next !== undefined) throw new Error("cascade: more than one page of tasks");
-    records.push(...(page.items as unknown as ConversationTaskRecord[]));
-  }, context);
-  return records;
-}
-
-/** The conversation a child or successor task owns. */
-export async function conversationOf(harness: Harness, task: TaskId): Promise<ConversationId> {
-  let found: ConversationId | undefined;
-  await vi.waitFor(
-    async () => {
-      const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000), context);
-      found = items.find((item) => item.owner?.taskId === task)?.id;
-      expect(found).toBeDefined();
-    },
-    { interval: 5 },
-  );
-  return found as ConversationId;
-}
-
 /** The entries a conversation holds, in order. */
 export async function entries(
   harness: Harness,
@@ -198,13 +167,6 @@ export async function entries(
   const conversation = await harness.conversation(id, context);
   if (conversation === undefined) throw new Error(`no conversation #${id}`);
   return (await conversation.context(context)).entries;
-}
-
-/** Interrupt a task as the host does: abort the current work of its conversation. */
-export async function interrupt(harness: Harness, task: TaskId): Promise<void> {
-  const conversation = await harness.conversation(await conversationOf(harness, task), context);
-  if (conversation === undefined) throw new Error(`no conversation of task ${task}`);
-  await conversation.abort(context);
 }
 
 /** One transcript entry a test builds by hand: the record a view renders, nothing stored. */
@@ -307,15 +269,14 @@ export function requestText(messages: readonly Message[]): string {
     .join("\n");
 }
 
-/** Route on a child's prompt or a successor's handoff, not its attached child tasks. */
+/** Answer the parent with one script and any conversation whose prompt contains a key with another. */
 export function route(
   parent: FauxResponseStep,
   children: Readonly<Record<string, FauxResponseStep>>,
 ): FauxResponseStep {
   return (request, options, state, model) => {
     const text = requestText(request.messages);
-    const prompt = text.match(/<handoff>\n([\s\S]*?)\n<\/handoff>/)?.[1] ?? text;
-    const key = Object.keys(children).find((candidate) => prompt.includes(candidate));
+    const key = Object.keys(children).find((candidate) => text.includes(candidate));
     const step = key === undefined ? parent : children[key];
     return typeof step === "function" ? step(request, options, state, model) : step;
   };

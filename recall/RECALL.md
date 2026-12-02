@@ -40,8 +40,8 @@ document_revisions(document_id, seq, kind, content)
   `kind = '"pi.agent"'`.
 
 An entry's `conversation_id` is the conversation that wrote it. `conversations.owner_conversation_id`
-is the creator edge for cascade children: a delegation names the conversation and the
-`key.conversation` task that started it. `conversations.record.parent` is the fork edge: a fork
+links a subagent to the conversation that delegated to it. `owner_task_id` identifies the
+`pi.tool` task for that delegation. The child’s report appears as a tool result in its parent. `conversations.record.parent` is the fork edge: a fork
 inherits its ancestor's entries through `parent.at`, inclusive, and continues on its own.
 
 ## Messages
@@ -52,7 +52,7 @@ inherits its ancestor's entries through `parent.at`, inclusive, and continues on
 - `pi.assistant`: `{role:"assistant", content: [thinking, text, and toolCall blocks], timestamp, usage, stopReason, provider, model}`
 - `pi.tool-result`: `{role:"toolResult", toolName, toolCallId, content: [text blocks], isError, timestamp}`
 - `pi.system`: `{role:"system", content:"", sections:{…}, toolsAdded:[…], timestamp}`
-- `pi.reset`: no `model` for a plain reset, or a handoff `[userMessage]`; `head` is the entry itself
+- `pi.reset`: no `model` for a plain reset, or `[userMessage]` to seed the new context; `head` is the entry itself
 - `pi.compaction`: `[userMessage]` holding the wrapped summary; `head` is the first kept entry
 
 Useful paths:
