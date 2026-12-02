@@ -7,6 +7,7 @@ import {
   type AssistantMessage,
   createModels,
   type FauxProviderHandle,
+  type FauxResponseFactory,
   type FauxResponseStep,
   fauxAssistantMessage,
   fauxProvider,
@@ -280,7 +281,7 @@ export function requestText(messages: readonly Message[]): string {
 export function route(
   parent: FauxResponseStep,
   children: Readonly<Record<string, FauxResponseStep>>,
-): FauxResponseStep {
+): FauxResponseFactory {
   return (request, options, state, model) => {
     const text = requestText(request.messages);
     const key = Object.keys(children).find((candidate) => text.includes(candidate));

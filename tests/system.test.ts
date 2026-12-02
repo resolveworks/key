@@ -1,6 +1,11 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, FauxProviderHandle, FauxResponseStep } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import {
   AgentDoc,
@@ -64,8 +69,10 @@ function roleSetup(): KeySetup {
 /** The role setup with groq registered but unconfigured, as a host that has not logged in. */
 function unauthenticatedSetup(): KeySetup {
   const setup = roleSetup();
-  setup.models.setProvider(groqProvider());
-  return setup;
+  const models = createModels();
+  models.setProvider(setup.faux.provider);
+  models.setProvider(groqProvider());
+  return { ...setup, models };
 }
 
 async function setRole(harness: Harness, role: Role, selection: RoleModel): Promise<void> {
