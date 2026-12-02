@@ -1,12 +1,15 @@
-// The model domain as other modules use it: role defaults, shortlists, and stepping through them.
+// The model domain as other modules use it: defaults, shortlists, and stepping through them.
 
 import { describe, expect, test } from "vitest";
 import {
   assertScope,
+  MODEL_TARGETS,
+  modelDefault,
+  modelTarget,
+  modelTargetLabel,
   nextInScope,
-  type RoleModel,
-  type RoleModels,
-  roleDefault,
+  ROLES,
+  roleLabel,
 } from "../src/models.ts";
 
 const opus = { provider: "anthropic", modelId: "opus" };
@@ -14,19 +17,22 @@ const sonnet = { provider: "anthropic", modelId: "sonnet" };
 const flash = { provider: "deepseek", modelId: "flash" };
 const scope = [opus, sonnet, flash];
 
-/** A roles document holding only root, as an unconfigured worker and researcher would be. */
-const roles = (root: RoleModel): RoleModels => ({ root });
+test("models share a subagent target without changing the actual roles", () => {
+  expect(ROLES.map(roleLabel)).toEqual(["main", "worker", "researcher"]);
+  expect(ROLES.map(modelTarget)).toEqual(["root", "subagent", "subagent"]);
+  expect(MODEL_TARGETS.map(modelTargetLabel)).toEqual(["main", "subagent"]);
+});
 
-describe("role defaults", () => {
-  test("a role without a default names itself and the command that sets one", () => {
-    expect(() => roleDefault("researcher", {})).toThrow(
-      "no model for role researcher: set one with /model",
+describe("model defaults", () => {
+  test("a target without a default names itself and the command that sets one", () => {
+    expect(() => modelDefault("subagent", { subagent: { scope: [opus] } })).toThrow(
+      "no model for subagent: set one with /model",
     );
   });
 
-  test("a role with a default returns it, whether or not its scope lists it", () => {
-    expect(roleDefault("root", roles({ scope: [], default: sonnet }))).toEqual(sonnet);
-    expect(roleDefault("root", roles({ scope: [opus], default: sonnet }))).toEqual(sonnet);
+  test("a target with a default returns it, whether or not its scope lists it", () => {
+    expect(modelDefault("root", { root: { scope: [], default: sonnet } })).toEqual(sonnet);
+    expect(modelDefault("root", { root: { scope: [opus], default: sonnet } })).toEqual(sonnet);
   });
 });
 

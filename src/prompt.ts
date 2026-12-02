@@ -29,12 +29,12 @@ export function provider(
       {
         value: "model",
         label: "model",
-        description: "choose a model or role default",
+        description: "choose a model or startup default",
       },
       {
         value: "scoped-models",
         label: "scoped-models",
-        description: "edit role shortlists",
+        description: "edit Main and Subagent shortlists",
       },
       {
         value: "thinking",

@@ -47,11 +47,11 @@ import { ModelPicker } from "./model-picker.ts";
 import {
   type ModelConfiguration,
   type ModelInfo,
+  type ModelTarget,
   modelKey,
   modelName,
+  modelTarget,
   nextInScope,
-  type Role,
-  type RoleModels,
 } from "./models.ts";
 import { provider } from "./prompt.ts";
 import { ScopePicker } from "./scope-picker.ts";
@@ -86,12 +86,6 @@ type Fresh = {
 };
 
 type View = Fresh | { readonly kind: "transcript"; readonly id: number };
-
-/** The available catalog and each role's stored models, as the model pickers read them. */
-type ModelSettings = {
-  readonly roles: RoleModels;
-  readonly models: readonly ModelInfo[];
-};
 
 /** The picker that issued an async choice, so a late answer cannot close or overwrite its successor. */
 type PickerTicket = { current: boolean };
@@ -365,11 +359,11 @@ export async function open(
     }
   };
 
-  /** The catalog and the stored roles, read fresh whenever a model choice needs them. */
-  const readSettings = async (): Promise<ModelSettings> => {
+  /** The catalog and the stored model selections, read fresh whenever a model choice needs them. */
+  const readSettings = async () => {
     const response = await call(() => client.api.models.$get());
     const settings = await response.json();
-    const saved = settings.roles.root?.default;
+    const saved = settings.selections.root?.default;
     const model = settings.models.find(
       (model) => model.provider === saved?.provider && model.id === saved.modelId,
     );
@@ -420,7 +414,7 @@ export async function open(
     swap(next);
   };
 
-  /** Enter changes the active model; saving a role default leaves the active context alone. */
+  /** Enter changes the active model; saving a startup default leaves the active context alone. */
   const showModels = async (back: View): Promise<void> => {
     const ticket: PickerTicket = { current: true };
     await overlay(back, async () => {
@@ -429,7 +423,7 @@ export async function open(
         back.kind === "new"
           ? {
               role: "root" as const,
-              model: back.configuration?.model ?? settings.roles.root?.default,
+              model: back.configuration?.model ?? settings.selections.root?.default,
             }
           : await (
               await call(() =>
@@ -437,16 +431,16 @@ export async function open(
               )
             ).json();
       let picker: ModelPicker;
-      const save = async (role: Role, chosen: ModelInfo): Promise<void> => {
+      const save = async (target: ModelTarget, chosen: ModelInfo): Promise<void> => {
         try {
           await call(() =>
-            client.api.models.roles.default.$post({
-              json: { role, provider: chosen.provider, modelId: chosen.id },
+            client.api.models.default.$post({
+              json: { target, provider: chosen.provider, modelId: chosen.id },
             }),
           );
           const model = { provider: chosen.provider, modelId: chosen.id };
-          if (role === "root") defaultConfiguration = configuration(chosen);
-          picker.setDefault(role, model);
+          if (target === "root") defaultConfiguration = configuration(chosen);
+          picker.setDefault(target, model);
           if (mode.kind === "overlay" && mode.picker === picker) {
             notice = undefined;
             render();
@@ -458,13 +452,13 @@ export async function open(
       picker = new ModelPicker(tui, {
         models: settings.models,
         current: current.model,
-        role: current.role,
-        roles: settings.roles,
+        target: modelTarget(current.role),
+        selections: settings.selections,
         onSelect: (chosen) => {
           if (back.kind === "new") chooseFresh(ticket, chosen);
           else void chooseConversation(back, ticket, chosen);
         },
-        onSave: (role, chosen) => void save(role, chosen),
+        onSave: (target, chosen) => void save(target, chosen),
         onCancel: () => {
           ticket.current = false;
           swap(closeTo(back));
@@ -474,17 +468,16 @@ export async function open(
     });
   };
 
-  /** The three role shortlists. Saves stay staged per tab: an accepted save reflects into the draft,
-   * a refused one leaves it editable, and a late answer lands only while its picker is still up. */
+  /** Shortlists stay staged per tab; a refused save leaves the draft editable. */
   const showScopes = async (back: View): Promise<void> => {
     await overlay(back, async () => {
       const settings = await readSettings();
       let picker: ScopePicker;
-      const save = async (role: Role, scope: readonly ModelRef[]): Promise<void> => {
+      const save = async (target: ModelTarget, scope: readonly ModelRef[]): Promise<void> => {
         try {
           const stored = scope.map((ref) => ({ ...ref }));
-          await call(() => client.api.models.roles.scope.$post({ json: { role, scope: stored } }));
-          picker.setSaved(role, stored);
+          await call(() => client.api.models.scope.$post({ json: { target, scope: stored } }));
+          picker.setSaved(target, stored);
           if (mode.kind === "overlay" && mode.picker === picker) {
             notice = undefined;
             render();
@@ -493,14 +486,14 @@ export async function open(
           if (mode.kind === "overlay" && mode.picker === picker) fail(error);
         }
       };
-      picker = new ScopePicker(tui, settings.models, settings.roles, save, () =>
+      picker = new ScopePicker(tui, settings.models, settings.selections, save, () =>
         swap(closeTo(back)),
       );
       return picker;
     });
   };
 
-  /** Thinking defaults use the same role tabs as models and stay open after saving. */
+  /** Thinking defaults are per role and the picker stays open after saving. */
   const showThinking = async (back: View): Promise<void> => {
     await overlay(back, async () => {
       const response = await call(() => client.api.thinking.$get());
@@ -761,7 +754,7 @@ export async function open(
     ["/tree", () => showTree(place())],
   ]);
 
-  /** The host steps a transcript through its role's live shortlist atomically, so concurrent
+  /** The host steps a transcript through its live model shortlist atomically, so concurrent
    * presses compose and scope edits take effect without changing the current model. */
   const cycleConversation = async (
     id: number,
@@ -780,7 +773,7 @@ export async function open(
     }
   };
 
-  /** The composer advances its own next-run model locally through the main role's live shortlist,
+  /** The composer advances its own next-run model locally through the main shortlist,
    * each press reading the model the one before it left. A press that resolves after the composer
    * was replaced lands nowhere. */
   let composerCycle: Promise<void> = Promise.resolve();
@@ -791,7 +784,7 @@ export async function open(
       try {
         const settings = await readSettings();
         if (composerEpoch !== epoch) return;
-        const configured = settings.roles.root;
+        const configured = settings.selections.root;
         const model = nextInScope(
           configured?.scope ?? [],
           composer.configuration?.model ?? configured?.default,

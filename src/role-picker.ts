@@ -1,4 +1,4 @@
-// The configuration menus share role tabs, layout, focus, and bidirectional navigation.
+// The configuration menus share tab layout, focus, and bidirectional navigation.
 
 import {
   type Component,
@@ -10,25 +10,30 @@ import {
   Text,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { ROLES, type Role, roleLabel } from "./models.ts";
 import { style } from "./theme.ts";
 
-export abstract class RolePicker extends Container implements Focusable {
+export abstract class TabPicker<T extends string> extends Container implements Focusable {
   readonly capturesViewportInput = true;
 
   protected readonly tui: TUI;
-  #role: Role;
+  #tab: T;
+  #keys: readonly T[];
+  #label: (key: T) => string;
+  #name: string;
   #header = new Text("", 0, 0);
   #list!: Component & Partial<Focusable>;
 
-  constructor(tui: TUI, role: Role) {
+  constructor(tui: TUI, tab: T, keys: readonly T[], label: (key: T) => string, name: string) {
     super();
     this.tui = tui;
-    this.#role = role;
+    this.#tab = tab;
+    this.#keys = keys;
+    this.#label = label;
+    this.#name = name;
   }
 
-  protected get role(): Role {
-    return this.#role;
+  protected get tab(): T {
+    return this.#tab;
   }
 
   protected mount(list: Component & Partial<Focusable>, hint: string, current?: string): void {
@@ -38,7 +43,9 @@ export abstract class RolePicker extends Container implements Focusable {
     this.addChild(this.#header);
     this.addChild(list);
     this.addChild(new Spacer(1));
-    this.addChild(new Text(style.muted(`tab/shift+tab role · ${hint} · esc closes`), 0, 0));
+    this.addChild(
+      new Text(style.muted(`tab/shift+tab ${this.#name} · ${hint} · esc closes`), 0, 0),
+    );
   }
 
   get focused(): boolean {
@@ -52,9 +59,10 @@ export abstract class RolePicker extends Container implements Focusable {
   handleInput(data: string): void {
     const backward = matchesKey(data, "shift+tab");
     if (backward || getKeybindings().matches(data, "tui.input.tab")) {
-      const index = ROLES.indexOf(this.#role);
-      this.#role = ROLES[(index + (backward ? -1 : 1) + ROLES.length) % ROLES.length];
-      this.roleChanged();
+      const index = this.#keys.indexOf(this.#tab);
+      const count = this.#keys.length;
+      this.#tab = this.#keys[(index + (backward ? -1 : 1) + count) % count];
+      this.tabChanged();
       this.refresh();
     } else {
       this.input(data);
@@ -65,13 +73,16 @@ export abstract class RolePicker extends Container implements Focusable {
     this.#list.handleInput?.(data);
   }
 
-  protected roleChanged(): void {}
+  protected tabChanged(): void {}
 
   protected setDetail(detail: string): void {
-    const tabs = ROLES.map((role) =>
-      role === this.role ? style.accent(`[${roleLabel(role)}]`) : style.muted(roleLabel(role)),
-    ).join("  ");
-    this.#header.setText(`${style.muted("role")}  ${tabs}  ${style.muted("·")}  ${detail}`);
+    const tabs = this.#keys
+      .map((tab) => {
+        const label = this.#label(tab);
+        return tab === this.#tab ? style.accent(`[${label}]`) : style.muted(label);
+      })
+      .join("  ");
+    this.#header.setText(`${style.muted(this.#name)}  ${tabs}  ${style.muted("·")}  ${detail}`);
     this.tui.requestRender();
   }
 

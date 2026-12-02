@@ -1,10 +1,10 @@
-// The pickers as behaviour: current models, role defaults, thinking levels, and escape.
+// The pickers as behaviour: current models, model defaults, thinking levels, and escape.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import { ModelPicker } from "../src/model-picker.ts";
-import type { ModelInfo, Role, RoleModels } from "../src/models.ts";
+import type { ModelInfo, ModelSelections, ModelTarget, Role } from "../src/models.ts";
 import { THINKING_LEVELS, type ThinkingDefaults } from "../src/thinking.ts";
 import { ThinkingPicker } from "../src/thinking-picker.ts";
 
@@ -44,13 +44,13 @@ describe("ModelPicker", () => {
   const open = ({
     current,
     list = models,
-    roles = {},
-    role = "root",
+    selections = {},
+    target = "root",
   }: {
     readonly current?: ModelRef;
     readonly list?: readonly ModelInfo[];
-    readonly roles?: RoleModels;
-    readonly role?: Role;
+    readonly selections?: ModelSelections;
+    readonly target?: ModelTarget;
   } = {}) => {
     const onSelect = vi.fn();
     const onSave = vi.fn();
@@ -58,8 +58,8 @@ describe("ModelPicker", () => {
     const picker = new ModelPicker(tui, {
       models: list,
       current,
-      roles,
-      role,
+      selections,
+      target,
       onSelect,
       onSave,
       onCancel,
@@ -90,7 +90,7 @@ describe("ModelPicker", () => {
     expect(drawn(open().picker)).toContain("current (unset)");
   });
 
-  test("enter chooses the highlighted model; ctrl+s only saves the role default", () => {
+  test("enter chooses the highlighted model; ctrl+s only saves the model default", () => {
     const { picker, onSelect, onSave } = open({ current: pro });
     picker.handleInput(ENTER);
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "pro" }));
@@ -134,16 +134,13 @@ describe("ModelPicker", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  test("the tabs are all three roles, with the active role's default", () => {
+  test("only Main and Subagent have model defaults", () => {
     const screen = drawn(open().picker);
-    expect(screen).toContain("[main]");
-    expect(screen).toContain("worker");
-    expect(screen).toContain("researcher");
-    expect(screen).toContain("default (unset)");
+    expect(screen).toContain("model  [main]  subagent  ·  default (unset)");
     expect(screen).toContain("ctrl+s saves default");
   });
 
-  test("ctrl+s saves just the highlighted model for the active role", () => {
+  test("ctrl+s saves just the highlighted model for the active tab", () => {
     const { picker, onSave } = open();
     picker.handleInput(DOWN);
     picker.handleInput(CTRL_S);
@@ -151,31 +148,22 @@ describe("ModelPicker", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
-  test("tab walks every role and keeps each role's saved default in view", () => {
-    const { picker, onSave } = open({ roles: { root: { scope: [], default: sonnet } } });
-    expect(drawn(picker)).toContain("(default)");
-    picker.handleInput(TAB);
-    expect(drawn(picker)).toContain("[worker]");
-    expect(drawn(picker)).toContain("default (unset)");
-    picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("worker", expect.objectContaining({ id: "flash" }));
-    picker.handleInput(TAB);
-    expect(drawn(picker)).toContain("[researcher]");
-    picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("researcher", expect.objectContaining({ id: "flash" }));
-  });
-
-  test("shift+tab walks backward through all roles and wraps", () => {
-    const { picker, onSave } = open({ roles: { researcher: { scope: [], default: sonnet } } });
-    for (const role of ["researcher", "worker", "main"]) {
-      picker.handleInput(SHIFT_TAB);
-      expect(drawn(picker)).toContain(`[${role}]`);
+  test("tab and shift+tab wrap and select each tab's saved default", () => {
+    const { picker, onSave } = open({
+      selections: { root: { scope: [], default: sonnet }, subagent: { scope: [], default: pro } },
+    });
+    expect(drawn(picker)).toContain("default anthropic/sonnet");
+    for (const [key, tab, target, id] of [
+      [TAB, "subagent", "subagent", "pro"],
+      [TAB, "main", "root", "sonnet"],
+      [SHIFT_TAB, "subagent", "subagent", "pro"],
+      [SHIFT_TAB, "main", "root", "sonnet"],
+    ]) {
+      picker.handleInput(key);
+      expect(drawn(picker)).toContain(`[${tab}]`);
       picker.handleInput(CTRL_S);
+      expect(onSave).toHaveBeenLastCalledWith(target, expect.objectContaining({ id }));
     }
-    expect(onSave.mock.calls.map(([role]) => role)).toEqual(["researcher", "worker", "root"]);
-    expect(onSave.mock.calls[0][1]).toMatchObject({ id: "sonnet" });
-    picker.handleInput(TAB);
-    expect(drawn(picker)).toContain("[worker]");
   });
 
   test("an accepted default lands in the header and stays the selection", () => {
@@ -188,11 +176,11 @@ describe("ModelPicker", () => {
     expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "pro" }));
   });
 
-  test("opens on the context's role and keeps Enter independent of the default tab", () => {
-    const { picker, onSelect, onSave } = open({ current: pro, role: "worker" });
-    expect(drawn(picker)).toContain("[worker]");
+  test("opens on the context's model tab and keeps Enter independent of the default tab", () => {
+    const { picker, onSelect, onSave } = open({ current: pro, target: "subagent" });
+    expect(drawn(picker)).toContain("[subagent]");
     picker.handleInput(TAB);
-    expect(drawn(picker)).toContain("[researcher]");
+    expect(drawn(picker)).toContain("[main]");
     picker.handleInput(ENTER);
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "flash" }));
     expect(onSave).not.toHaveBeenCalled();
@@ -221,7 +209,7 @@ describe("ThinkingPicker", () => {
     return { picker, onSelect, onCancel };
   };
 
-  test("the same role tabs as models, with the selected role's default", () => {
+  test("all three conversation role tabs, with the selected role's default", () => {
     const screen = drawn(open({ root: "low" }).picker);
     expect(screen).toContain("role  [main]  worker  researcher");
     expect(screen).toContain("default low");

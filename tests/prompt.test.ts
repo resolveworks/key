@@ -119,7 +119,7 @@ describe("model scope commands", () => {
       {
         value: "scoped-models",
         label: "scoped-models",
-        description: "edit role shortlists",
+        description: "edit Main and Subagent shortlists",
       },
     ]);
 
@@ -127,7 +127,7 @@ describe("model scope commands", () => {
     expect(defaults?.items ?? []).toEqual([]);
   });
 
-  test("/model offers both the current model and role defaults", async () => {
+  test("/model offers both the current model and startup defaults", async () => {
     const suggestions = await provider(vi.fn(), () => freshDefault).getSuggestions(
       ["/model"],
       0,
@@ -137,7 +137,7 @@ describe("model scope commands", () => {
     expect(suggestions?.items).toContainEqual({
       value: "model",
       label: "model",
-      description: "choose a model or role default",
+      description: "choose a model or startup default",
     });
   });
 });

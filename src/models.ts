@@ -1,22 +1,26 @@
-// The model domain: the models each role defaults to, and the shortlist it cycles through.
+// The model domain: defaults and shortlists for main and its subagents.
 
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { defineDoc, type ModelRef } from "@earendil-works/pi-durable";
 
-/** The roles a session configures models for, root first. */
+/** Conversation roles, root first. */
 export const ROLES = ["root", "worker", "researcher"] as const;
 
 export type Role = (typeof ROLES)[number];
 
-/** One role's models: the shortlist it cycles through, and the default a new conversation starts
- * on. The default need not belong to the shortlist. */
-export type RoleModel = {
+/** Model settings are shared by both subagent roles. */
+export const MODEL_TARGETS = ["root", "subagent"] as const;
+
+export type ModelTarget = (typeof MODEL_TARGETS)[number];
+
+/** The shortlist to cycle through and the model a new conversation starts on. The default need
+ * not belong to the shortlist. */
+export type ModelSelection = {
   readonly scope: ModelRef[];
   readonly default?: ModelRef;
 };
 
-/** Configured role models; a role that was never configured is absent. */
-export type RoleModels = Partial<Record<Role, RoleModel>>;
+export type ModelSelections = Partial<Record<ModelTarget, ModelSelection>>;
 
 /** A resolved model and its effective thinking level. */
 export type ModelConfiguration = {
@@ -34,8 +38,8 @@ export type ModelInfo = {
   readonly thinkingLevel: ModelThinkingLevel;
 };
 
-export const RoleModelsDoc = defineDoc<RoleModels>({
-  kind: "key.model-roles",
+export const ModelSelectionsDoc = defineDoc<ModelSelections>({
+  kind: "key.model-selections",
   version: 1,
   scope: "session",
   initial: () => ({}),
@@ -46,6 +50,14 @@ export const RoleModelsDoc = defineDoc<RoleModels>({
 /** The name a role goes by where people read it: the root conversation is main. */
 export function roleLabel(role: Role): string {
   return role === "root" ? "main" : role;
+}
+
+export function modelTarget(role: Role): ModelTarget {
+  return role === "root" ? "root" : "subagent";
+}
+
+export function modelTargetLabel(target: ModelTarget): string {
+  return target === "root" ? "main" : target;
 }
 
 /** One model's identity within a scope, NUL-separated so no provider or ID can alias another. */
@@ -68,10 +80,10 @@ export function assertScope(scope: readonly ModelRef[]): void {
   }
 }
 
-/** The role's configured default; a role without one points at the command that sets it. */
-export function roleDefault(role: Role, models: RoleModels): ModelRef {
-  const ref = models[role]?.default;
-  if (ref === undefined) throw new Error(`no model for role ${role}: set one with /model`);
+/** A target's configured default, or the command that sets it. */
+export function modelDefault(target: ModelTarget, selections: ModelSelections): ModelRef {
+  const ref = selections[target]?.default;
+  if (ref === undefined) throw new Error(`no model for ${target}: set one with /model`);
   return ref;
 }
 

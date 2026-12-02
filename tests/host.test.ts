@@ -25,6 +25,7 @@ import { dataDir } from "../src/config.ts";
 import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
+import type { ModelInfo, ModelSelections, ModelTarget } from "../src/models.ts";
 import { AGENT_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { type TranscriptDelta, TranscriptSnapshot } from "../src/transcript-wire.ts";
 import {
@@ -68,7 +69,7 @@ describe("host", () => {
 
   beforeEach(async () => {
     cwd = mkdtempSync(join(tmpdir(), "key-host-"));
-    // The fake provider serves the pair the tests set as both defaults.
+    // The fake provider serves the models the tests select.
     faux = fauxProvider({
       provider: "deepseek",
       models: [
@@ -136,18 +137,14 @@ describe("host", () => {
     expect(host.summaries).toEqual([]);
   });
 
-  test("the host lists the available catalog and each stored role's models", async () => {
-    const body = (await (await app.request("/api/models")).json()) as {
-      readonly roles: unknown;
-      readonly models: readonly { readonly provider: string; readonly id: string }[];
-    };
-    expect(body.roles).toEqual({
+  test("the host lists the available catalog and the stored model selections", async () => {
+    const { selections, models } = await getModels();
+    expect(selections).toEqual({
       root: { scope: [flash], default: flash },
-      worker: { scope: [flash], default: flash },
-      researcher: { scope: [flash], default: flash },
+      subagent: { scope: [flash], default: flash },
     });
     // groq is registered but unconfigured, so none of its catalog is offered.
-    expect(body.models.map(({ provider, id }) => `${provider}/${id}`)).toEqual([
+    expect(models.map(({ provider, id }) => `${provider}/${id}`)).toEqual([
       "deepseek/deepseek-flash",
       "deepseek/deepseek-chat",
       "deepseek/deepseek-plain",
@@ -238,30 +235,33 @@ describe("host", () => {
     });
 
     // Configuring the provider adds its models to `/model`.
-    const { models } = (await (await app.request("/api/models")).json()) as {
-      readonly models: readonly { readonly provider: string; readonly id: string }[];
-    };
+    const { models } = await getModels();
     expect(models.map(({ provider, id }) => `${provider}/${id}`)).toContain(
       "groq/openai/gpt-oss-20b",
     );
   });
 
-  test("each role's scope and default steer its own conversations", async () => {
-    expect((await setRole("root", [chat], chat)).status).toBe(202);
-    expect((await setRole("worker", [plain], plain)).status).toBe(202);
-    expect((await setRole("researcher", [flash], flash)).status).toBe(202);
+  test("both children share the subagent model default and shortlist but keep their thinking roles", async () => {
+    expect((await setModels("root", [plain], flash)).status).toBe(202);
+    expect((await setModels("subagent", [chat, flash], chat)).status).toBe(202);
     expect((await setThinking("root", "low")).status).toBe(202);
     expect((await setThinking("worker", "minimal")).status).toBe(202);
     expect((await setThinking("researcher", "medium")).status).toBe(202);
 
     const delegated = fauxAssistantMessage(
       [
-        fauxToolCall("delegate_implementation", {
+        fauxToolCall("delegate", {
+          role: "worker",
           description: "a",
           name: "a",
           prompt: "task for a",
         }),
-        fauxToolCall("delegate_research", { description: "look into b", prompt: "look into b" }),
+        fauxToolCall("delegate", {
+          role: "researcher",
+          description: "look into b",
+          name: "b",
+          prompt: "look into b",
+        }),
         fauxText("I delegated both."),
       ],
       { stopReason: "toolUse" },
@@ -272,17 +272,31 @@ describe("host", () => {
     });
     faux.setResponses([delegated, answer, answer, answer]);
     const list = await openList();
-    await runId("kick off");
+    const root = await runId("kick off");
     const listed = await list.until((frame: readonly Summary[]) => allTitled(frame, 3));
     await list.close();
+    await answered(root, "summed");
 
-    expect((await agentOf(idOf(listed, "kick off")))?.model).toEqual(chat);
-    expect((await agentOf(idOf(listed, "a")))?.model).toEqual(plain);
-    expect((await agentOf(idOf(listed, "look into b")))?.model).toEqual(flash);
-    expect((await agentOf(idOf(listed, "kick off")))?.thinkingLevel).toBe("low");
-    // The plain worker clamps the child's thinking target to off.
-    expect((await agentOf(idOf(listed, "a")))?.thinkingLevel).toBe("off");
-    expect((await agentOf(idOf(listed, "look into b")))?.thinkingLevel).toBe("medium");
+    expect(await conversationModelsOf(root)).toEqual({ role: "root", model: flash });
+    expect((await agentOf(root))?.thinkingLevel).toBe("low");
+    for (const [title, role, thinkingLevel] of [
+      ["a", "worker", "minimal"],
+      ["look into b", "researcher", "medium"],
+    ] as const) {
+      const child = idOf(listed, title);
+      expect(await conversationModelsOf(child)).toEqual({ role, model: chat });
+      expect((await agentOf(child))?.thinkingLevel).toBe(thinkingLevel);
+      expect(await (await cycleModel(child, "forward")).json()).toEqual({
+        model: flash,
+        thinkingLevel,
+      });
+      expect(await conversationModelsOf(child)).toEqual({ role, model: flash });
+      expect((await agentOf(child))?.thinkingLevel).toBe(thinkingLevel);
+    }
+    expect((await getModels()).selections.subagent).toEqual({
+      scope: [chat, flash],
+      default: chat,
+    });
   });
 
   test("a root and its child run with their own instructions", async () => {
@@ -314,8 +328,8 @@ describe("host", () => {
   test("the thinking defaults are clamped to each conversation's model", async () => {
     expect((await setThinking("root", "xhigh")).status).toBe(202);
     expect((await setThinking("worker", "xhigh")).status).toBe(202);
-    await host.setRoleScope("worker", [plain]);
-    await host.setRoleDefault("worker", plain);
+    await host.setModelScope("subagent", [plain]);
+    await host.setModelDefault("subagent", plain);
 
     const answer = route(turn("summed"), { "task for a": turn("a answers") });
     faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
@@ -331,76 +345,69 @@ describe("host", () => {
 
   test("without a root default a run fails loudly, while an explicit model starts without one", async () => {
     const local = await openHost(hostSetup(faux), { defaults: false });
-    const settings = (await (await local.app.request("/api/models")).json()) as {
-      readonly roles: unknown;
-    };
-    expect(settings.roles).toEqual({});
+    expect((await getModels(local.app)).selections).toEqual({});
 
     // A shortlist alone is not a default: only starting without an explicit model needs one.
-    await local.setRoleScope("root", [flash]);
-    const saved = (await (await local.app.request("/api/models")).json()) as {
-      readonly roles: unknown;
-    };
+    await local.setModelScope("root", [flash]);
     await expect(local.run(cwd, "say hello")).rejects.toThrow(
-      "no model for role root: set one with /model",
+      "no model for root: set one with /model",
     );
 
-    // An explicit available model starts on it without consulting or saving the root role.
+    // An explicit available model starts on it without needing or saving a default.
     const explicit = await local.run(cwd, "say hello", { model: chat });
     expect(await local.conversationModels(explicit)).toEqual({ role: "root", model: chat });
     expect(await local.cycleConversationModel(explicit, "forward")).toMatchObject({ model: flash });
-    expect(
-      ((await (await local.app.request("/api/models")).json()) as { readonly roles: unknown })
-        .roles,
-    ).toEqual(saved.roles);
+    expect((await getModels(local.app)).selections).toEqual({ root: { scope: [flash] } });
     await local.close();
   });
 
-  test("switching a conversation's model never touches its role default", async () => {
-    await setRole("root", [flash], flash);
+  test("switching a conversation's model never touches the saved default", async () => {
+    await setModels("root", [flash], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: flash });
 
-    // A manual switch may leave the shortlist; it does not become the role's default.
+    // A manual switch may leave the shortlist; it does not become the saved default.
     const switched = await switchModel(id, chat);
     expect(await switched.json()).toEqual({ model: chat, thinkingLevel: "high" });
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: chat });
-    expect((await getModels()).roles.root).toEqual({ scope: [flash], default: flash });
+    expect((await getModels()).selections.root).toEqual({ scope: [flash], default: flash });
 
     // A default set independently applies to the next conversation and leaves the shortlist.
-    expect((await setRoleDefault("root", plain)).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [flash], default: plain });
+    expect((await setModelDefault("root", plain)).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [flash], default: plain });
     faux.setResponses([fauxAssistantMessage("next")]);
     const next = await runId("next");
     await answered(next, "next");
     expect((await agentOf(next))?.model).toEqual(plain);
   });
 
-  test("a role's scope and default are set independently, in either order", async () => {
-    expect((await setRoleScope("root", [flash, chat])).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [flash, chat], default: flash });
+  test("a target's scope and default are set independently, in either order", async () => {
+    expect((await setModelScope("root", [flash, chat])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [flash, chat], default: flash });
 
     // A default need not belong to the shortlist.
-    expect((await setRoleDefault("root", plain)).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [flash, chat], default: plain });
+    expect((await setModelDefault("root", plain)).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [flash, chat], default: plain });
 
     // Clearing the shortlist leaves the default alone.
-    expect((await setRoleScope("root", [])).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [], default: plain });
+    expect((await setModelScope("root", [])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [], default: plain });
 
     // The other order works too: a default before any shortlist.
-    expect((await setRoleScope("worker", [])).status).toBe(202);
-    expect((await setRoleDefault("worker", chat)).status).toBe(202);
-    expect((await getModels()).roles.worker).toEqual({ scope: [], default: chat });
-    expect((await setRoleScope("worker", [plain, chat])).status).toBe(202);
-    expect((await getModels()).roles.worker).toEqual({ scope: [plain, chat], default: chat });
+    expect((await setModelScope("subagent", [])).status).toBe(202);
+    expect((await setModelDefault("subagent", chat)).status).toBe(202);
+    expect((await getModels()).selections.subagent).toEqual({ scope: [], default: chat });
+    expect((await setModelScope("subagent", [plain, chat])).status).toBe(202);
+    expect((await getModels()).selections.subagent).toEqual({
+      scope: [plain, chat],
+      default: chat,
+    });
   });
 
   test("a delegated child switches on its role's thinking target without saving its model default", async () => {
-    expect((await setRole("root", [flash, chat], flash)).status).toBe(202);
-    expect((await setRole("worker", [plain, chat], plain)).status).toBe(202);
-    expect((await setRole("researcher", [plain], plain)).status).toBe(202);
+    expect((await setModels("root", [flash, chat], flash)).status).toBe(202);
+    expect((await setModels("subagent", [plain, chat], plain)).status).toBe(202);
     expect((await setThinking("root", "xhigh")).status).toBe(202);
     expect((await setThinking("worker", "low")).status).toBe(202);
 
@@ -422,16 +429,22 @@ describe("host", () => {
     });
     expect(await conversationModelsOf(child)).toEqual({ role: "worker", model: chat });
     expect((await agentOf(child))?.thinkingLevel).toBe("low");
-    expect((await getModels()).roles.worker).toEqual({ scope: [plain, chat], default: plain });
+    expect((await getModels()).selections.subagent).toEqual({
+      scope: [plain, chat],
+      default: plain,
+    });
 
-    // A child may also switch outside its role's shortlist without changing its default.
+    // A child may also switch outside the shared shortlist without changing its default.
     expect((await switchModel(child, flash)).status).toBe(200);
     expect(await conversationModelsOf(child)).toEqual({ role: "worker", model: flash });
-    expect((await getModels()).roles.worker).toEqual({ scope: [plain, chat], default: plain });
+    expect((await getModels()).selections.subagent).toEqual({
+      scope: [plain, chat],
+      default: plain,
+    });
   });
 
   test("cycling steps through the scope in order both ways and concurrent steps compose", async () => {
-    await setRole("root", [flash, chat, plain], flash);
+    await setModels("root", [flash, chat, plain], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
 
@@ -454,23 +467,23 @@ describe("host", () => {
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: plain });
   });
 
-  test("cycling reads the role's live shortlist and enters an outside current at either end", async () => {
-    await setRole("root", [flash, chat], flash);
+  test("cycling reads the live shortlist and enters an outside current at either end", async () => {
+    await setModels("root", [flash, chat], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
 
-    // The role's shortlist changed under the conversation; flash is now outside it.
-    expect((await setRoleScope("root", [plain, chat])).status).toBe(202);
+    // The shortlist changed under the conversation; flash is now outside it.
+    expect((await setModelScope("root", [plain, chat])).status).toBe(202);
     expect(await (await cycleModel(id, "forward")).json()).toMatchObject({ model: plain });
 
     // A manual switch may leave the new shortlist too; stepping backward enters at its last model.
     expect((await switchModel(id, flash)).status).toBe(200);
-    expect((await setRoleScope("root", [chat, plain])).status).toBe(202);
+    expect((await setModelScope("root", [chat, plain])).status).toBe(202);
     expect(await (await cycleModel(id, "backward")).json()).toMatchObject({ model: plain });
   });
 
   test("unknown and unavailable models are refused, while a manual switch may leave the shortlist", async () => {
-    await setRole("root", [flash], flash);
+    await setModels("root", [flash], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
 
@@ -487,41 +500,43 @@ describe("host", () => {
     expect((await switchModel(id, chat)).status).toBe(200);
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: chat });
 
-    expect((await setRoleScope("root", [{ provider: "nope", modelId: "model" }])).status).toBe(500);
-    expect((await setRoleDefault("root", groq)).status).toBe(500);
-    expect((await getModels()).roles.root).toEqual({ scope: [flash], default: flash });
+    expect((await setModelScope("root", [{ provider: "nope", modelId: "model" }])).status).toBe(
+      500,
+    );
+    expect((await setModelDefault("root", groq)).status).toBe(500);
+    expect((await getModels()).selections.root).toEqual({ scope: [flash], default: flash });
   });
 
-  test("a role's shortlist is unique and catalog-known, may be empty, and need not hold its default", async () => {
-    await setRole("root", [flash, chat], flash);
+  test("a target's shortlist is unique and catalog-known, may be empty, and need not hold its default", async () => {
+    await setModels("root", [flash, chat], flash);
 
-    const duplicate = await setRoleScope("root", [flash, flash]);
+    const duplicate = await setModelScope("root", [flash, flash]);
     expect(duplicate.status).toBe(500);
     expect(await duplicate.text()).toContain("scope");
 
-    const unknown = await setRoleScope("root", [flash, { provider: "nope", modelId: "model" }]);
+    const unknown = await setModelScope("root", [flash, { provider: "nope", modelId: "model" }]);
     expect(unknown.status).toBe(500);
     expect(await unknown.text()).toContain("unknown model: nope/model");
 
-    expect((await setRoleScope("root", [chat, flash])).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [chat, flash], default: flash });
+    expect((await setModelScope("root", [chat, flash])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [chat, flash], default: flash });
 
     // A known model whose provider is not configured stays in the shortlist: only selecting it fails.
     const knownUnavailable: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
-    expect((await setRoleScope("root", [flash, knownUnavailable])).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({
+    expect((await setModelScope("root", [flash, knownUnavailable])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({
       scope: [flash, knownUnavailable],
       default: flash,
     });
 
     // A cleared shortlist is valid and leaves the default in place.
-    expect((await setRoleScope("root", [])).status).toBe(202);
-    expect((await getModels()).roles.root).toEqual({ scope: [], default: flash });
+    expect((await setModelScope("root", [])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [], default: flash });
   });
 
   test("cycling to a shortlisted model whose provider is not configured fails without moving", async () => {
     const groq: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
-    await setRole("root", [flash, groq], flash);
+    await setModels("root", [flash, groq], flash);
     const id = await startRun("hello");
     await answered(id, "hello");
 
@@ -532,7 +547,7 @@ describe("host", () => {
   });
 
   test("switching models clamps to the role's thinking target and restores it on the way back", async () => {
-    await setRole("root", [flash, plain], flash);
+    await setModels("root", [flash, plain], flash);
     expect((await setThinking("root", "xhigh")).status).toBe(202);
     const id = await startRun("hello");
     await answered(id, "hello");
@@ -552,7 +567,7 @@ describe("host", () => {
   });
 
   test("a model switch during a run applies to the next prepared request", async () => {
-    await setRole("root", [flash, chat], flash);
+    await setModels("root", [flash, chat], flash);
     let first: string | undefined;
     let second: string | undefined;
     let asked!: () => void;
@@ -583,14 +598,14 @@ describe("host", () => {
     expect(second).toBe("deepseek-chat");
   });
 
-  test("a conversation's model and its role's shortlist survive a restart", async () => {
+  test("a conversation's model and its target's shortlist survive a restart", async () => {
     const storage = new ReopenableStorage();
     const setup = hostSetup(faux, storage);
     faux.setResponses([fauxAssistantMessage("hello")]);
     const first = await openHost(setup);
     first.resume();
-    await first.setRoleScope("root", [flash, chat, plain]);
-    await first.setRoleDefault("root", flash);
+    await first.setModelScope("root", [flash, chat, plain]);
+    await first.setModelDefault("root", flash);
     const id = await first.run(cwd, "hello");
     await settled(first, id);
     await first.setConversationModel(id, chat);
@@ -599,15 +614,15 @@ describe("host", () => {
 
     const second = await openHost(setup, { defaults: false });
     expect(await second.conversationModels(id)).toEqual({ role: "root", model: chat });
-    const settings = (await (await second.app.request("/api/models")).json()) as {
-      readonly roles: { readonly root: unknown };
-    };
-    expect(settings.roles.root).toEqual({ scope: [flash, chat, plain], default: flash });
+    expect((await getModels(second.app)).selections.root).toEqual({
+      scope: [flash, chat, plain],
+      default: flash,
+    });
     await second.close();
   });
 
   test("forks keep the model as of their entry, and an empty fork copies the current one", async () => {
-    await setRole("root", [flash, chat], flash);
+    await setModels("root", [flash, chat], flash);
     const source = await startRun("say hello");
     const history = await answered(source, "hello");
     const at = history.find(({ kind }) => kind === "pi.assistant")?.id;
@@ -625,12 +640,12 @@ describe("host", () => {
     });
   });
 
-  test("role changes affect only future conversations", async () => {
-    await setRole("root", [flash], flash);
+  test("changes to the saved default affect only future conversations", async () => {
+    await setModels("root", [flash], flash);
     faux.setResponses([fauxAssistantMessage("first")]);
     const existing = await runId("first");
     await answered(existing, "first");
-    await setRole("root", [chat, plain], chat);
+    await setModels("root", [chat, plain], chat);
 
     expect(await conversationModelsOf(existing)).toEqual({ role: "root", model: flash });
 
@@ -641,7 +656,7 @@ describe("host", () => {
   });
 
   test("a run may start on an explicit model outside the root shortlist without saving a default", async () => {
-    await setRole("root", [flash], flash);
+    await setModels("root", [flash], flash);
     faux.setResponses([fauxAssistantMessage("pending")]);
     const response = await app.request("/api/run", {
       method: "POST",
@@ -653,12 +668,12 @@ describe("host", () => {
     await answered(id, "pending");
 
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: chat });
-    expect((await getModels()).roles.root).toEqual({ scope: [flash], default: flash });
+    expect((await getModels()).selections.root).toEqual({ scope: [flash], default: flash });
   });
 
-  test("a refused explicit model creates no conversation and leaves the roles saved", async () => {
-    await setRole("root", [flash], flash);
-    const saved = (await getModels()).roles;
+  test("a refused explicit model creates no conversation and leaves model selections unchanged", async () => {
+    await setModels("root", [flash], flash);
+    const saved = (await getModels()).selections;
     const choose = (model: ModelRef) =>
       app.request("/api/run", {
         method: "POST",
@@ -678,7 +693,7 @@ describe("host", () => {
     expect(await unavailable.text()).toContain("model groq/openai/gpt-oss-20b is not available");
 
     expect(host.summaries).toEqual([]);
-    expect((await getModels()).roles).toEqual(saved);
+    expect((await getModels()).selections).toEqual(saved);
   });
 
   test("an empty prompt is rejected", async () => {
@@ -791,13 +806,16 @@ describe("host", () => {
 
     const delegated = fauxAssistantMessage(
       [
-        fauxToolCall("delegate_implementation", {
+        fauxToolCall("delegate", {
+          role: "worker",
           description: "Fix streaming cancellation",
           name: "stream-fix",
           prompt: "implement the streaming fix",
         }),
-        fauxToolCall("delegate_research", {
+        fauxToolCall("delegate", {
+          role: "researcher",
           description: "Explain crash recovery",
+          name: "crash-recovery",
           prompt: "investigate recovery details",
         }),
       ],
@@ -1034,7 +1052,8 @@ describe("host", () => {
 
   test("a delegating root lists its worker's purpose beneath it", async () => {
     const delegated = fauxAssistantMessage(
-      fauxToolCall("delegate_implementation", {
+      fauxToolCall("delegate", {
+        role: "worker",
         description: "Fix cancellation during streaming",
         name: "a",
         prompt: "task for a",
@@ -1062,8 +1081,10 @@ describe("host", () => {
   test("a researcher lists its purpose rather than its instructions and keeps its root's place", async () => {
     const delegated = fauxAssistantMessage(
       [
-        fauxToolCall("delegate_research", {
+        fauxToolCall("delegate", {
+          role: "researcher",
           description: "Check list description rendering",
+          name: "list-rendering",
           prompt: "does SelectList paint descriptions?\nand how wide",
         }),
         fauxText("I started a researcher."),
@@ -1741,51 +1762,40 @@ describe("host", () => {
     });
   }
 
-  /** The available catalog and the stored roles, as `/model` reads them. */
-  async function getModels(): Promise<{
-    readonly roles: Partial<
-      Record<
-        "root" | "worker" | "researcher",
-        { readonly scope: readonly ModelRef[]; readonly default?: ModelRef }
-      >
-    >;
-  }> {
-    return (await (await app.request("/api/models")).json()) as {
-      readonly roles: Partial<
-        Record<
-          "root" | "worker" | "researcher",
-          { readonly scope: readonly ModelRef[]; readonly default?: ModelRef }
-        >
-      >;
+  /** The available catalog and the stored selections, as `/model` reads them. */
+  async function getModels(targetApp: Host["app"] = app) {
+    return (await (await targetApp.request("/api/models")).json()) as {
+      readonly selections: ModelSelections;
+      readonly models: readonly ModelInfo[];
     };
   }
 
-  /** Set a role's shortlist, then its default, as independent saves. */
-  async function setRole(
-    role: string,
+  /** Set a target's shortlist, then its default, as independent saves. */
+  async function setModels(
+    target: ModelTarget,
     scope: readonly ModelRef[],
     defaultRef: ModelRef,
   ): Promise<Response> {
-    const saved = await setRoleScope(role, scope);
+    const saved = await setModelScope(target, scope);
     if (saved.status !== 202) return saved;
-    return await setRoleDefault(role, defaultRef);
+    return await setModelDefault(target, defaultRef);
   }
 
-  /** Replace one role's shortlist. */
-  async function setRoleScope(role: string, scope: readonly ModelRef[]): Promise<Response> {
-    return app.request("/api/models/roles/scope", {
+  /** Replace one target's shortlist. */
+  async function setModelScope(target: ModelTarget, scope: readonly ModelRef[]): Promise<Response> {
+    return app.request("/api/models/scope", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ role, scope }),
+      body: JSON.stringify({ target, scope }),
     });
   }
 
-  /** Point one role's default at an available model. */
-  async function setRoleDefault(role: string, ref: ModelRef): Promise<Response> {
-    return app.request("/api/models/roles/default", {
+  /** Point one target's default at an available model. */
+  async function setModelDefault(target: ModelTarget, ref: ModelRef): Promise<Response> {
+    return app.request("/api/models/default", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ role, provider: ref.provider, modelId: ref.modelId }),
+      body: JSON.stringify({ target, provider: ref.provider, modelId: ref.modelId }),
     });
   }
 
@@ -1809,7 +1819,7 @@ describe("host", () => {
     });
   }
 
-  /** Step one conversation through its role's shortlist. */
+  /** Step one conversation through its target's shortlist. */
   async function cycleModel(id: number, direction: "forward" | "backward"): Promise<Response> {
     return app.request(`/api/conversations/${id}/model/cycle`, {
       method: "POST",

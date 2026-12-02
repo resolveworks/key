@@ -6,30 +6,30 @@ built to evolve with me as I learn how I want to direct agents.
 
 ## Working with subagents
 
-The agent you talk to stays with the task. It can do the work itself or delegate
-independent assignments in parallel. A worker commits changes on a branch in its
-own git worktree; a researcher investigates in a read-only checkout. Each returns
-its report as a tool result in the conversation where you asked. The agent can
-inspect a worker’s branch, integrate changes, and answer you there.
+The agent you talk to stays with the task. It can do the work itself or use
+`delegate` for independent assignments in parallel. The `role` determines what
+the subagent can do: a `worker` commits changes on a branch in its own git worktree;
+a `researcher` investigates read-only in the parent checkout. Each returns a report
+as a tool result in the conversation where you asked. The agent can inspect a
+worker’s branch, integrate changes, and answer you there.
 
 Open the conversation list to see each subagent’s transcript under its parent.
 Stopping the parent also stops its active subagents.
 
 ## Models
 
-Main, worker, and researcher each have an independent default model and an
-ordered shortlist of scoped models. Defaults and shortlists are separate:
-configure either first, and a default need not belong to the shortlist.
+Main and Subagent each have a default model and an ordered shortlist. Workers
+and researchers share the Subagent settings. A default need not belong to the shortlist.
 
-- `/scoped-models`: Tab / Shift+Tab between the three roles; toggle and reorder shortlist
-  members, then Ctrl+S saves that role’s list. Ctrl+P toggles a provider,
+- `/scoped-models`: Tab / Shift+Tab between Main and Subagent; toggle and reorder
+  shortlist members, then Ctrl+S saves that list. Ctrl+P toggles a provider,
   Ctrl+A enables all models, and Ctrl+X clears the list. Esc discards unsaved edits.
 - `/model`: choose from all available models. Enter changes only the active
   context, or selects the model for the fresh composer’s next conversation.
-  Tab / Shift+Tab between main, worker, and researcher; Ctrl+S saves that role’s default
+  Tab / Shift+Tab between Main and Subagent; Ctrl+S saves that startup default
   without changing the active model or any shortlist. The picker opens on the
-  active context’s role; Esc closes it.
-- Ctrl+P / Ctrl+Shift+P: cycle the active context’s role shortlist. From a model
+  tab for the active context; Esc closes it.
+- Ctrl+P / Ctrl+Shift+P: cycle the active context’s shortlist. From a model
   outside the list, cycling enters at the first or last member. An empty list
   cannot be cycled; it does not mean all models.
 
@@ -38,12 +38,11 @@ without changing their selected model. A conversation’s model survives host
 restarts and forks. Defaults only apply when starting without an explicit model;
 missing defaults and unavailable choices fail rather than choosing an alternative.
 
-Delegation accepts an optional canonical `provider/model-id` from the worker or
-researcher shortlist, or uses that role’s default when omitted. The main agent
-sees both roles’ shortlists and defaults. `/thinking` sets startup thinking levels
-independently for main, worker, and researcher, using the same role tabs and
-Tab / Shift+Tab navigation. Model switches reapply the relevant setting, clamped
-to the selected model’s capabilities. The footer shows the selected model and its
+`delegate` accepts an optional canonical `provider/model-id` from the shared
+Subagent shortlist, or uses the Subagent default when omitted. `/thinking` still
+sets startup thinking levels independently for main, worker, and researcher.
+Model switches reapply the role’s setting, clamped to the selected model’s
+capabilities. The footer shows the selected model and its
 effective thinking level before the first message as well as during a conversation.
 
 ## Host and clients

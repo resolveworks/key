@@ -5,7 +5,7 @@ import type { AssistantMessage, FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { AgentDoc, type ConversationRecord, type Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RoleModelsDoc } from "../src/models.ts";
+import { ModelSelectionsDoc } from "../src/models.ts";
 import { FakeEnv } from "./git.ts";
 import {
   entries,
@@ -52,9 +52,14 @@ async function childConversations(harness: Harness): Promise<readonly Conversati
 }
 
 /** A delegation the model makes instead of editing the checkout itself. */
-function delegate(name: string, prompt: string, callId: string): AssistantMessage {
+function delegate(
+  name: string,
+  prompt: string,
+  callId: string,
+  role: "worker" | "researcher" = "worker",
+): AssistantMessage {
   return fauxAssistantMessage(
-    fauxToolCall("delegate_implementation", { description: name, name, prompt }, { id: callId }),
+    fauxToolCall("delegate", { role, description: name, name, prompt }, { id: callId }),
     {
       stopReason: "toolUse",
     },
@@ -62,7 +67,7 @@ function delegate(name: string, prompt: string, callId: string): AssistantMessag
 }
 
 describe("restart", () => {
-  it("keeps an existing child's model when role settings change across restart", async () => {
+  it.each(["worker", "researcher"] as const)("keeps the %s model over restart", async (role) => {
     const setup = keySetup(
       fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2", reasoning: true }] }),
     );
@@ -76,7 +81,7 @@ describe("restart", () => {
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("integrated after restart")
-        : delegate("kid", "do the work", "call-kid");
+        : delegate("kid", "do the work", "call-kid", role);
     const step = route(parent, { "do the work": busy.step });
     setup.faux.setResponses([step, step, step]);
 
@@ -90,7 +95,7 @@ describe("restart", () => {
     opened.push(second);
     // Changing startup preferences must not reselect the resumed child's model.
     await second.commit(async (tx) => {
-      (await tx.doc(RoleModelsDoc)).worker = { scope: [alternate], default: alternate };
+      (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [alternate], default: alternate };
     }, context);
     const finish: FauxResponseStep = (request) => {
       if (requestText(request.messages).includes("do the work"))
@@ -105,7 +110,7 @@ describe("restart", () => {
     if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
     expect((await resumed.wait(context)).status).toBe("done");
 
-    expect((await second.snapshot(RoleModelsDoc, context))?.worker).toEqual({
+    expect((await second.snapshot(ModelSelectionsDoc, context))?.subagent).toEqual({
       scope: [alternate],
       default: alternate,
     });
@@ -228,13 +233,13 @@ describe("restart", () => {
         : fauxAssistantMessage(
             [
               fauxToolCall(
-                "delegate_implementation",
-                { description: "Do a", name: "kid-a", prompt: "do a" },
+                "delegate",
+                { role: "worker", description: "Do a", name: "kid-a", prompt: "do a" },
                 { id: "call-a" },
               ),
               fauxToolCall(
-                "delegate_implementation",
-                { description: "Do b", name: "kid-b", prompt: "do b" },
+                "delegate",
+                { role: "worker", description: "Do b", name: "kid-b", prompt: "do b" },
                 { id: "call-b" },
               ),
             ],

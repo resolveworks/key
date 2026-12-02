@@ -33,7 +33,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
-import { ROLES, RoleModelsDoc } from "../src/models.ts";
+import { MODEL_TARGETS, ModelSelectionsDoc } from "../src/models.ts";
 import { keySystem } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
@@ -84,11 +84,9 @@ export async function openKey(
     },
     context,
   );
-  // Every foreground child runs the faux model, as a host whose role models are set does.
+  // Every foreground child runs the faux model, using the shared subagent default.
   await harness.commit(async (tx) => {
-    const roles = await tx.doc(RoleModelsDoc);
-    roles.worker = { scope: [{ ...MODEL }], default: { ...MODEL } };
-    roles.researcher = { scope: [{ ...MODEL }], default: { ...MODEL } };
+    (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [{ ...MODEL }], default: { ...MODEL } };
   }, context);
   return harness;
 }
@@ -104,7 +102,7 @@ export class ReopenableStorage extends MemoryStorage {
 /** A host's sandbox: these tests never run the daemon, so it declares nothing. */
 const sandbox = { mount: [], env: {} };
 
-/** The model a host test sets for every role: the faux provider's reasoning model. */
+/** The model a host test sets for both model targets: the faux provider's reasoning model. */
 const flash = { provider: "deepseek", modelId: "deepseek-flash" } as const;
 
 /** What one host process runs on: the models it serves and the storage it keeps. */
@@ -124,7 +122,7 @@ export function hostSetup(
   return { models, storage };
 }
 
-/** Open one host process on no port over its setup's storage; `defaults` sets every role's models
+/** Open one host process on no port over its setup's storage; `defaults` sets both model targets
  * before it serves. Closing it and opening another on the same setup is a restart. */
 export async function openHost(
   setup: HostSetup,
@@ -140,9 +138,9 @@ export async function openHost(
   });
   await host.open();
   if (options.defaults ?? true) {
-    for (const role of ROLES) {
-      await host.setRoleDefault(role, flash);
-      await host.setRoleScope(role, [flash]);
+    for (const target of MODEL_TARGETS) {
+      await host.setModelDefault(target, flash);
+      await host.setModelScope(target, [flash]);
     }
   }
   return host;
@@ -257,7 +255,8 @@ export function turn(text: string, children: readonly string[] = []) {
   return fauxAssistantMessage(
     [
       ...children.map((name) =>
-        fauxToolCall("delegate_implementation", {
+        fauxToolCall("delegate", {
+          role: "worker",
           description: name,
           name,
           prompt: `task for ${name}`,

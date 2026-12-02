@@ -1,22 +1,22 @@
-// The role scope picker: one catalog, three role tabs, every shortlist edited as a draft until
-// saved.
+// One catalog, two shortlists, each edited as a draft until saved.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { Key, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import { FilterList } from "./filter-list.ts";
 import {
+  MODEL_TARGETS,
   type ModelInfo,
+  type ModelSelection,
+  type ModelSelections,
+  type ModelTarget,
   modelKey,
   modelName,
-  ROLES,
-  type Role,
-  type RoleModels,
+  modelTargetLabel,
 } from "./models.ts";
-import { RolePicker } from "./role-picker.ts";
+import { TabPicker } from "./role-picker.ts";
 import { style } from "./theme.ts";
 
 type TargetState = {
-  readonly role: Role;
   readonly default?: ModelRef;
   draft: ModelRef[];
   saved: ModelRef[];
@@ -31,6 +31,12 @@ const refOf = (model: ModelInfo): ModelRef => ({ provider: model.provider, model
 
 const cloneScope = (scope: readonly ModelRef[]): ModelRef[] => scope.map((ref) => ({ ...ref }));
 
+const draftFor = (selection?: ModelSelection): TargetState => ({
+  default: selection?.default,
+  draft: cloneScope(selection?.scope ?? []),
+  saved: cloneScope(selection?.scope ?? []),
+});
+
 const sameScope = (a: readonly ModelRef[], b: readonly ModelRef[]): boolean =>
   a.length === b.length && a.every((ref, index) => modelKey(ref) === modelKey(b[index]));
 
@@ -44,30 +50,22 @@ const searchText = (row: Row): string =>
     ? modelName(row.ref)
     : `${row.model.provider} ${row.model.provider}/${row.model.id} ${row.model.id}${row.model.name === "" ? "" : ` ${row.model.name}`}`;
 
-export class ScopePicker extends RolePicker {
+export class ScopePicker extends TabPicker<ModelTarget> {
   #models: readonly ModelInfo[];
-  #states: readonly TargetState[];
-  #onSave: (target: Role, scope: readonly ModelRef[]) => void;
+  #states: Record<ModelTarget, TargetState>;
+  #onSave: (target: ModelTarget, scope: readonly ModelRef[]) => void;
   #list: FilterList<Row>;
 
   constructor(
     tui: TUI,
     models: readonly ModelInfo[],
-    roles: RoleModels,
-    onSave: (target: Role, scope: readonly ModelRef[]) => void,
+    selections: ModelSelections,
+    onSave: (target: ModelTarget, scope: readonly ModelRef[]) => void,
     onCancel: () => void,
   ) {
-    super(tui, "root");
+    super(tui, "root", MODEL_TARGETS, modelTargetLabel, "model");
     this.#models = models;
-    this.#states = ROLES.map((role) => {
-      const configured = roles[role];
-      return {
-        role,
-        ...(configured?.default === undefined ? {} : { default: configured.default }),
-        draft: cloneScope(configured?.scope ?? []),
-        saved: cloneScope(configured?.scope ?? []),
-      };
-    });
+    this.#states = { root: draftFor(selections.root), subagent: draftFor(selections.subagent) };
     this.#onSave = onSave;
     this.#list = new FilterList(tui, {
       keyOf: (row) => modelKey(row.ref),
@@ -86,9 +84,8 @@ export class ScopePicker extends RolePicker {
   }
 
   /** Reflect a scope the host accepted. */
-  setSaved(target: Role, scope: readonly ModelRef[]): void {
-    const state = this.#states.find((candidate) => candidate.role === target);
-    if (state === undefined) throw new Error(`no role target ${target}`);
+  setSaved(target: ModelTarget, scope: readonly ModelRef[]): void {
+    const state = this.#states[target];
     state.draft = cloneScope(scope);
     state.saved = cloneScope(scope);
     this.refresh();
@@ -123,11 +120,11 @@ export class ScopePicker extends RolePicker {
   }
 
   get #state(): TargetState {
-    return this.#states[ROLES.indexOf(this.role)];
+    return this.#states[this.tab];
   }
 
   #save(): void {
-    this.#onSave(this.#state.role, cloneScope(this.#state.draft));
+    this.#onSave(this.tab, cloneScope(this.#state.draft));
   }
 
   #toggleMember(): void {

@@ -5,6 +5,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
+  type JsonObject,
 } from "@earendil-works/pi-ai";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import {
@@ -16,7 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Git } from "../src/git.ts";
-import { type Role, type RoleModel, RoleModelsDoc } from "../src/models.ts";
+import { type ModelSelection, ModelSelectionsDoc } from "../src/models.ts";
 import { keySystem, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { fakeGit, gitCalls, resetGit } from "./git.ts";
 import {
@@ -75,9 +76,9 @@ function unauthenticatedSetup(): KeySetup {
   return { ...setup, models };
 }
 
-async function setRole(harness: Harness, role: Role, selection: RoleModel): Promise<void> {
+async function setSubagent(harness: Harness, selection: ModelSelection): Promise<void> {
   await harness.commit(async (tx) => {
-    (await tx.doc(RoleModelsDoc))[role] = selection;
+    (await tx.doc(ModelSelectionsDoc)).subagent = selection;
   }, context);
 }
 
@@ -126,8 +127,14 @@ async function completed(harness: Harness, prompt: string) {
 function delegate(name: string, prompt = `task for ${name}`, model?: string): AssistantMessage {
   return fauxAssistantMessage(
     fauxToolCall(
-      "delegate_implementation",
-      { description: name, name, prompt, ...(model === undefined ? {} : { model }) },
+      "delegate",
+      {
+        role: "worker",
+        description: name,
+        name,
+        prompt,
+        ...(model === undefined ? {} : { model }),
+      },
       { id: `call-${name}` },
     ),
     { stopReason: "toolUse" },
@@ -135,28 +142,43 @@ function delegate(name: string, prompt = `task for ${name}`, model?: string): As
 }
 
 describe("foreground children", () => {
-  it.each(["delegate_implementation", "delegate_research"])(
-    "%s requires a description before starting a child",
-    async (tool) => {
-      const { faux, harness } = await fresh();
-      resetGit();
-      faux.setResponses([
-        fauxAssistantMessage(fauxToolCall(tool, { name: "a", prompt: "do the work" }), {
-          stopReason: "toolUse",
-        }),
-        turn("reported the missing description"),
-      ]);
-
-      const { conversation } = await completed(harness, "kick off");
-      const result = (await entries(harness, conversation)).find(
-        (entry) => entry.kind === "pi.tool-result",
-      )?.model?.[0];
-      expect(result).toMatchObject({ role: "toolResult", isError: true });
-      expect(JSON.stringify(result)).toContain("description");
-      expect(await childConversations(harness)).toEqual([]);
-      expect(gitCalls().filter(([verb]) => verb === "worktree")).toEqual([]);
+  it.each<{ args: JsonObject; field: string; reason: string }>([
+    { args: { role: "worker", name: "a" }, field: "description", reason: "missing description" },
+    {
+      args: { role: "researcher", description: "Read the code" },
+      field: "name",
+      reason: "missing name",
     },
-  );
+    {
+      args: { role: "worker", description: "Do the work", name: "Not a slug" },
+      field: "name",
+      reason: "invalid name",
+    },
+    { args: { description: "Do the work", name: "a" }, field: "role", reason: "missing role" },
+    {
+      args: { role: "root", description: "Do the work", name: "a" },
+      field: "role",
+      reason: "invalid role",
+    },
+  ])("rejects a $reason before starting a child", async ({ args, field }) => {
+    const { faux, harness } = await fresh();
+    resetGit();
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("delegate", { ...args, prompt: "do the work" }), {
+        stopReason: "toolUse",
+      }),
+      turn("reported the invalid arguments"),
+    ]);
+
+    const { conversation } = await completed(harness, "kick off");
+    const result = (await entries(harness, conversation)).find(
+      (entry) => entry.kind === "pi.tool-result",
+    )?.model?.[0];
+    expect(result).toMatchObject({ role: "toolResult", isError: true });
+    expect(JSON.stringify(result)).toContain(field);
+    expect(await childConversations(harness)).toEqual([]);
+    expect(gitCalls().filter(([verb]) => verb === "worktree")).toEqual([]);
+  });
 
   it("returns a worker's report and branch to the parent in the same conversation", async () => {
     const { faux, harness } = await fresh();
@@ -209,12 +231,14 @@ describe("foreground children", () => {
         ? turn("integrated both")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement a",
                 name: "a",
                 prompt: "task for a",
               }),
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement b",
                 name: "b",
                 prompt: "task for b",
@@ -295,15 +319,17 @@ describe("foreground children", () => {
     expect(JSON.stringify(transcript)).toContain("reported the stopped worker");
   });
 
-  it("returns research findings without a worktree", async () => {
+  it("offers one delegation tool to the root and returns named research findings without a worktree", async () => {
     const { faux, harness } = await fresh();
     resetGit();
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("integrated findings")
         : fauxAssistantMessage(
-            fauxToolCall("delegate_research", {
+            fauxToolCall("delegate", {
+              role: "researcher",
               description: "Investigate authentication",
+              name: "auth-review",
               prompt: "investigate auth",
             }),
             { stopReason: "toolUse" },
@@ -314,34 +340,49 @@ describe("foreground children", () => {
     const { conversation: parentId } = await completed(harness, "kick off");
     const transcript = await entries(harness, parentId);
 
-    expect(JSON.stringify(transcript)).toContain("RESEARCH-FINDINGS");
+    expect(transcript.find((entry) => entry.kind === "pi.tool-result")?.model?.[0]).toMatchObject({
+      role: "toolResult",
+      isError: false,
+      content: [{ type: "text", text: "Researcher auth-review finished.\n\nRESEARCH-FINDINGS" }],
+    });
     expect(JSON.stringify(transcript)).toContain("integrated findings");
     expect(JSON.stringify(transcript)).not.toContain("<worker");
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
     );
-    expect(await childConversations(harness)).toHaveLength(1);
+    const children = await childConversations(harness);
+    expect(children).toHaveLength(1);
+    const delegationTools = (records: readonly EntryRecord[]) =>
+      records
+        .flatMap((entry) => entry.model ?? [])
+        .flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []))
+        .map(({ name }) => name)
+        .filter((name) => name.startsWith("delegate"));
+    expect(delegationTools(transcript)).toEqual(["delegate"]);
+    expect(delegationTools(await entries(harness, children[0].id))).toEqual([]);
   });
 });
 
 describe("delegation models", () => {
-  it("uses each role's default independently of its shortlist", async () => {
+  it("uses the shared default for both roles even with an empty shortlist", async () => {
     const { faux, harness } = await fresh(roleSetup());
-    await setRole(harness, "worker", { scope: [], default: alternate });
-    await setRole(harness, "researcher", { scope: [MODEL], default: tertiary });
+    await setSubagent(harness, { scope: [], default: alternate });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("integrated both")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement a",
                 name: "a",
                 prompt: "task for a",
               }),
-              fauxToolCall("delegate_research", {
+              fauxToolCall("delegate", {
+                role: "researcher",
                 description: "Investigate authentication",
+                name: "auth-review",
                 prompt: "investigate auth",
               }),
             ],
@@ -358,29 +399,31 @@ describe("delegation models", () => {
     const researcher = await childFor(harness, RESEARCHER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(alternate);
-    expect(researcher.agent?.model).toEqual(tertiary);
+    expect(researcher.agent?.model).toEqual(alternate);
     expect(JSON.stringify(await entries(harness, conversation))).toContain("worker report");
     expect(JSON.stringify(await entries(harness, conversation))).toContain("research findings");
   });
 
-  it("uses an explicit scoped model without requiring a default", async () => {
+  it("allows both roles to override the default from the same shortlist", async () => {
     const { faux, harness } = await fresh(roleSetup());
-    await setRole(harness, "worker", { scope: [MODEL, alternate] });
-    await setRole(harness, "researcher", { scope: [alternate, tertiary] });
+    await setSubagent(harness, { scope: [alternate, tertiary] });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("integrated both")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement a",
                 name: "a",
                 prompt: "task for a",
                 model: "faux/faux-2",
               }),
-              fauxToolCall("delegate_research", {
+              fauxToolCall("delegate", {
+                role: "researcher",
                 description: "Investigate authentication",
+                name: "auth-review",
                 prompt: "investigate auth",
                 model: "faux/faux-3",
               }),
@@ -401,24 +444,26 @@ describe("delegation models", () => {
     expect(researcher.agent?.model).toEqual(tertiary);
   });
 
-  it("refuses registered but unauthenticated role defaults before creating a child", async () => {
+  it("refuses an unauthenticated shared default before creating either child", async () => {
     const { faux, harness } = await fresh(unauthenticatedSetup());
-    await setRole(harness, "worker", { scope: [unauthenticated], default: unauthenticated });
-    await setRole(harness, "researcher", { scope: [unauthenticated], default: unauthenticated });
+    await setSubagent(harness, { scope: [unauthenticated], default: unauthenticated });
     resetGit();
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
-        ? turn("continued after the unavailable roles")
+        ? turn("continued after the unavailable model")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement a",
                 name: "a",
                 prompt: "task for a",
               }),
-              fauxToolCall("delegate_research", {
+              fauxToolCall("delegate", {
+                role: "researcher",
                 description: "Investigate authentication",
+                name: "auth-review",
                 prompt: "investigate auth",
               }),
             ],
@@ -432,12 +477,13 @@ describe("delegation models", () => {
     const failures = transcript
       .flatMap((entry) => entry.model ?? [])
       .filter((message) => message.role === "toolResult" && message.isError);
-    const failed = JSON.stringify(failures);
 
     expect(failures).toHaveLength(2);
-    expect(failed).toContain("worker: model groq/openai/gpt-oss-20b is not available");
-    expect(failed).toContain("researcher: model groq/openai/gpt-oss-20b is not available");
-    expect(JSON.stringify(transcript)).toContain("continued after the unavailable roles");
+    for (const failure of failures)
+      expect(JSON.stringify(failure)).toContain(
+        "subagent: model groq/openai/gpt-oss-20b is not available",
+      );
+    expect(JSON.stringify(transcript)).toContain("continued after the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
@@ -446,7 +492,7 @@ describe("delegation models", () => {
 
   it("refuses an explicitly selected unauthenticated model before cutting a worktree", async () => {
     const { faux, harness } = await fresh(unauthenticatedSetup());
-    await setRole(harness, "worker", { scope: [MODEL, unauthenticated], default: MODEL });
+    await setSubagent(harness, { scope: [MODEL, unauthenticated], default: MODEL });
     resetGit();
 
     const parent: FauxResponseStep = (request) =>
@@ -462,7 +508,7 @@ describe("delegation models", () => {
 
     expect(rejected).toMatchObject({ role: "toolResult", isError: true });
     expect(JSON.stringify(rejected)).toContain(
-      "worker: model groq/openai/gpt-oss-20b is not available",
+      "subagent: model groq/openai/gpt-oss-20b is not available",
     );
     expect(JSON.stringify(transcript)).toContain("recovered from the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
@@ -475,11 +521,11 @@ describe("delegation models", () => {
     const setup = roleSetup();
     const opened = await fresh(setup);
     const { faux, harness } = opened;
-    await setRole(harness, "worker", { scope: [MODEL, alternate], default: MODEL });
+    await setSubagent(harness, { scope: [MODEL, alternate], default: MODEL });
     const duringCheckout: Git = async (args, cwd) => {
       if (args[0] === "worktree" && args[1] === "add")
         await harness.commit(async (tx) => {
-          (await tx.doc(RoleModelsDoc)).worker = { scope: [tertiary], default: tertiary };
+          (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [tertiary], default: tertiary };
         }, context);
       return fakeGit(args, cwd);
     };
@@ -491,10 +537,10 @@ describe("delegation models", () => {
         ? turn("integrated")
         : delegate("a", "task for a");
     const step = route(parent, { "task for a": turn("worker report") });
-    // The role change re-renders the root prompt while its worker is being set up.
+    // The model settings change re-renders the root prompt while its worker is being set up.
     const answer: FauxResponseStep = (request, options, state, model) =>
       request.messages.at(-1)?.role === "system"
-        ? fauxAssistantMessage("role changed")
+        ? fauxAssistantMessage("model settings changed")
         : step(request, options, state, model);
     faux.setResponses([answer, answer, answer, answer]);
 
@@ -502,14 +548,14 @@ describe("delegation models", () => {
     const worker = await childFor(harness, WORKER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(MODEL);
-    expect(await harness.snapshot(RoleModelsDoc, context)).toMatchObject({
-      worker: { scope: [tertiary], default: tertiary },
+    expect(await harness.snapshot(ModelSelectionsDoc, context)).toMatchObject({
+      subagent: { scope: [tertiary], default: tertiary },
     });
   });
 
-  it("rejects a model outside the role's scope before creating a worktree", async () => {
+  it("rejects a model outside the subagent shortlist before creating a worktree", async () => {
     const { faux, harness } = await fresh(roleSetup());
-    await setRole(harness, "worker", { scope: [MODEL], default: MODEL });
+    await setSubagent(harness, { scope: [MODEL], default: MODEL });
     resetGit();
 
     const parent: FauxResponseStep = (request) =>
@@ -525,7 +571,7 @@ describe("delegation models", () => {
     )?.model?.[0];
 
     expect(rejected).toMatchObject({ role: "toolResult", isError: true });
-    expect(JSON.stringify(rejected)).toContain("worker");
+    expect(JSON.stringify(rejected)).toContain("subagent");
     expect(JSON.stringify(rejected)).toContain("faux/faux-2");
     expect(JSON.stringify(await entries(harness, conversation))).toContain(
       "recovered from the rejection",
@@ -538,21 +584,25 @@ describe("delegation models", () => {
 
   it("a missing default fails only its delegation, leaving the root running", async () => {
     const { faux, harness } = await fresh();
-    await setRole(harness, "worker", { scope: [MODEL] });
+    await setSubagent(harness, { scope: [MODEL] });
 
     const parent: FauxResponseStep = (request) =>
       request.messages.at(-1)?.role === "toolResult"
         ? turn("continued without the worker")
         : fauxAssistantMessage(
             [
-              fauxToolCall("delegate_implementation", {
+              fauxToolCall("delegate", {
+                role: "worker",
                 description: "Implement a",
                 name: "a",
                 prompt: "task for a",
               }),
-              fauxToolCall("delegate_research", {
+              fauxToolCall("delegate", {
+                role: "researcher",
                 description: "Investigate authentication",
+                name: "auth-review",
                 prompt: "investigate auth",
+                model: "faux/faux-1",
               }),
             ],
             { stopReason: "toolUse" },
@@ -565,7 +615,7 @@ describe("delegation models", () => {
       .flatMap((entry) => entry.model ?? [])
       .find((message) => message.role === "toolResult" && message.isError);
 
-    expect(JSON.stringify(rejected)).toContain("no model for role worker");
+    expect(JSON.stringify(rejected)).toContain("no model for subagent");
     const children = await childConversations(harness);
     expect(children).toHaveLength(1);
     expect((await harness.snapshot(AgentDoc, children[0].id, context))?.instructions).toBe(
@@ -577,7 +627,7 @@ describe("delegation models", () => {
     );
   });
 
-  it("shows both roles and updates them before the next request", async () => {
+  it("shows one shared model configuration and updates it before the next request", async () => {
     const { faux, harness } = await fresh();
     faux.setResponses([
       fauxAssistantMessage("first answer"),
@@ -588,15 +638,11 @@ describe("delegation models", () => {
     expect((await submission.wait(context)).status).toBe("done");
     let shown = shownSections(await entries(harness, conversation)).delegation_models ?? "";
     expect(shown).toContain(
-      "Omit model to use the role default; specify model only when another scoped model better fits the task.",
+      "Omit model to use the subagent default; specify model only when another scoped model better fits the task.",
     );
-    expect(shown).toContain("worker: faux/faux-1 (default faux/faux-1)");
-    expect(shown).toContain("researcher: faux/faux-1 (default faux/faux-1)");
+    expect(shown).toContain("subagent: faux/faux-1 (default faux/faux-1)");
 
-    await setRole(harness, "worker", { scope: [MODEL, alternate], default: alternate });
-    await harness.commit(async (tx) => {
-      (await tx.doc(RoleModelsDoc)).researcher = { scope: [] };
-    }, context);
+    await setSubagent(harness, { scope: [MODEL, alternate], default: alternate });
 
     const handle = await harness.conversation(conversation, context);
     if (handle === undefined) throw new Error(`no conversation #${conversation}`);
@@ -605,8 +651,7 @@ describe("delegation models", () => {
     expect((await second.wait(context)).status).toBe("done");
 
     shown = shownSections(await entries(harness, conversation)).delegation_models ?? "";
-    expect(shown).toContain("worker: faux/faux-1, faux/faux-2 (default faux/faux-2)");
-    expect(shown).toContain("researcher: (none) (default (unset))");
-    expect(shown).not.toContain("researcher: faux/faux-1");
+    expect(shown).toContain("subagent: faux/faux-1, faux/faux-2 (default faux/faux-2)");
+    expect(shown).not.toMatch(/(?:worker|researcher):/);
   });
 });

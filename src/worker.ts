@@ -6,8 +6,6 @@ import type { TaskId } from "@earendil-works/pi-durable";
 import { worktreesDir } from "./config.ts";
 import type { Git } from "./git.ts";
 
-export const WORKER_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
 /** A worker's branch, derived from its name: identity is the name, never a stored ref. */
 export function workerBranch(name: string): string {
   return `worker/${name}`;
