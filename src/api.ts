@@ -2,6 +2,7 @@
 
 import type { AgentState, ConversationView, EntryId } from "@earendil-works/pi-durable";
 import {
+  arr,
   bool,
   compile,
   num,
@@ -16,12 +17,24 @@ import { streamSSE } from "hono/streaming";
 import { validator } from "hono/validator";
 import { TARGETS } from "./defaults.ts";
 import type { Host, Summary } from "./host.ts";
+import { ROLES } from "./models.ts";
 import { THINKING_LEVELS } from "./thinking.ts";
 
 /** A prompt: at least one character that is not whitespace. */
 const Prompt = str({ pattern: "\\S" });
 
-const RunInput = compile(obj({ prompt: Prompt, cwd: str({ minLength: 1 }) }));
+const ModelRefInput = obj({ provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) });
+
+const ModelScopeInput = arr(ModelRefInput, { minItems: 1, uniqueItems: true });
+
+const RunInput = compile(
+  obj({
+    prompt: Prompt,
+    cwd: str({ minLength: 1 }),
+    model: opt(ModelRefInput),
+    scope: opt(ModelScopeInput),
+  }),
+);
 
 const MessageInput = compile(obj({ prompt: Prompt }));
 
@@ -33,9 +46,27 @@ const CompleteInput = compile(obj({ cwd: str({ minLength: 1 }), text: str(), for
 
 const DefaultTarget = oneOf(TARGETS);
 
-const ModelDefaultInput = compile(
-  obj({ target: DefaultTarget, provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) }),
+const RoleInput = oneOf(ROLES);
+
+const RoleModelsInput = compile(
+  obj({ role: RoleInput, scope: ModelScopeInput, default: ModelRefInput }),
 );
+
+const RoleDefaultInput = compile(
+  obj({ role: RoleInput, provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) }),
+);
+
+const ConversationModelInput = compile(
+  obj({
+    provider: str({ minLength: 1 }),
+    modelId: str({ minLength: 1 }),
+    saveDefault: opt(bool()),
+  }),
+);
+
+const CycleInput = compile(obj({ direction: oneOf(["forward", "backward"]) }));
+
+const ScopeInput = compile(obj({ scope: ModelScopeInput }));
 
 const ThinkingInput = compile(obj({ target: DefaultTarget, level: oneOf(THINKING_LEVELS) }));
 
@@ -61,14 +92,19 @@ const index = `key host
   GET  /api/conversations              transcripts, then changes (SSE)
   GET  /api/conversations/:id          one transcript window, then changes (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
-  POST /api/run                        {prompt, cwd} → {conversation}: start a conversation in that directory
+  POST /api/run                        {prompt, cwd, model?, scope?} → {conversation}: start a conversation
   POST /api/cwd                        {path, cwd?} → {cwd}: resolve a real directory on the host
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: message a conversation
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
-  GET  /api/models                     the configured models and the two defaults
-  POST /api/models/defaults            {target, provider, modelId}: set a default
+  GET  /api/models                     the available catalog and each role's stored models
+  POST /api/models/roles               {role, scope, default}: replace one role's models
+  POST /api/models/roles/default       {role, provider, modelId}: point one role's default
+  GET  /api/conversations/:id/models   a conversation's role, model, and scope
+  POST /api/conversations/:id/model    {provider, modelId, saveDefault?}: switch its model
+  POST /api/conversations/:id/model/cycle {direction}: step through its scope
+  POST /api/conversations/:id/scope    {scope}: replace its model scope
   GET  /api/thinking                   the levels conversations and children run at
   POST /api/thinking                   {target, level}: set one
   GET  /api/providers                  providers and their auth methods
@@ -172,8 +208,8 @@ export function api(host: Host) {
         "/api/run",
         validator("json", (body) => accept(RunInput.validate(body))),
         async (c) => {
-          const { prompt, cwd } = c.req.valid("json");
-          const conversation = await host.run(cwd, prompt);
+          const { prompt, cwd, model, scope } = c.req.valid("json");
+          const conversation = await host.run(cwd, prompt, { model, scope });
           return c.json({ conversation }, 202);
         },
       )
@@ -185,13 +221,57 @@ export function api(host: Host) {
           return c.json({ cwd: host.resolveCwd(path, cwd) });
         },
       )
+      .get("/api/conversations/:id/models", async (c) =>
+        c.json(await host.conversationModels(Number(c.req.param("id")))),
+      )
+      .post(
+        "/api/conversations/:id/model",
+        validator("json", (body) => accept(ConversationModelInput.validate(body))),
+        async (c) => {
+          const { provider, modelId, saveDefault } = c.req.valid("json");
+          return c.json(
+            await host.setConversationModel(
+              Number(c.req.param("id")),
+              { provider, modelId },
+              { saveDefault: saveDefault ?? false },
+            ),
+          );
+        },
+      )
+      .post(
+        "/api/conversations/:id/model/cycle",
+        validator("json", (body) => accept(CycleInput.validate(body))),
+        async (c) => {
+          const { direction } = c.req.valid("json");
+          return c.json(await host.cycleConversationModel(Number(c.req.param("id")), direction));
+        },
+      )
+      .post(
+        "/api/conversations/:id/scope",
+        validator("json", (body) => accept(ScopeInput.validate(body))),
+        async (c) => {
+          const { scope } = c.req.valid("json");
+          return c.json({
+            scope: await host.setConversationScope(Number(c.req.param("id")), scope),
+          });
+        },
+      )
       .get("/api/models", async (c) => c.json(await host.modelSettings()))
       .post(
-        "/api/models/defaults",
-        validator("json", (body) => accept(ModelDefaultInput.validate(body))),
+        "/api/models/roles",
+        validator("json", (body) => accept(RoleModelsInput.validate(body))),
         async (c) => {
-          const { target, provider, modelId } = c.req.valid("json");
-          await host.setModelDefault(target, { provider, modelId });
+          const { role, scope, default: ref } = c.req.valid("json");
+          await host.setRoleModels(role, { scope, default: ref });
+          return c.body(null, 202);
+        },
+      )
+      .post(
+        "/api/models/roles/default",
+        validator("json", (body) => accept(RoleDefaultInput.validate(body))),
+        async (c) => {
+          const { role, provider, modelId } = c.req.valid("json");
+          await host.setRoleDefault(role, { provider, modelId });
           return c.body(null, 202);
         },
       )
