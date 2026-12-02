@@ -29,7 +29,17 @@ export function provider(
       {
         value: "model",
         label: "model",
-        description: "set the conversation and child defaults",
+        description: "choose the current model",
+      },
+      {
+        value: "scoped-models",
+        label: "scoped-models",
+        description: "edit conversation and role scopes",
+      },
+      {
+        value: "model-defaults",
+        label: "model-defaults",
+        description: "edit role scopes and defaults",
       },
       {
         value: "thinking",

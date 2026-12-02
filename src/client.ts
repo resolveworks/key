@@ -45,14 +45,25 @@ import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
 import { ModelPicker } from "./model-picker.ts";
 import {
+  assertInScope,
   assertRoleModel,
+  assertScope,
   type ModelInfo,
   modelKey,
   modelName,
   nextInScope,
+  ROLES,
+  type Role,
   type RoleModels,
+  roleLabel,
 } from "./models.ts";
 import { provider } from "./prompt.ts";
+import {
+  ScopePicker,
+  type ScopeSelection,
+  type ScopeTarget,
+  type ScopeTargetId,
+} from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
@@ -87,6 +98,13 @@ type ModelSettings = {
   readonly models: readonly ModelInfo[];
 };
 
+/** The choice the current view opens on in the scope picker. */
+type CurrentChoice = {
+  readonly label: string;
+  readonly scope: readonly ModelRef[];
+  readonly model: ModelRef;
+};
+
 /** The picker that issued an async choice, so a late answer cannot close or overwrite its successor. */
 type PickerTicket = { current: boolean };
 
@@ -97,7 +115,13 @@ type Mode =
   | { readonly kind: "list"; readonly back: View; selected: number | undefined }
   | { readonly kind: "overlay"; readonly back: View; readonly picker: Overlay };
 
-type Overlay = ModelPicker | ThinkingPicker | LoginPicker | LoginView | FilterList<EntryRecord>;
+type Overlay =
+  | ModelPicker
+  | ScopePicker
+  | ThinkingPicker
+  | LoginPicker
+  | LoginView
+  | FilterList<EntryRecord>;
 
 /** A view's key in the drafts, and its place in the ring. */
 type Name = "new" | number;
@@ -351,7 +375,25 @@ export async function open(
       return found;
     });
 
-  /** A fresh trajectory's next run: its pending choices, else the root role's seed. */
+  /** A fresh trajectory's next run before resolving its scope against the catalog: its pending
+   * choices, else the root role's seed. */
+  const freshSelection = (
+    view: Fresh,
+    settings: ModelSettings,
+  ): {
+    readonly scope: readonly ModelRef[];
+    readonly model: ModelRef;
+    readonly default: ModelRef;
+  } => {
+    const configured = assertRoleModel("root", settings.roles);
+    return {
+      scope: view.scope ?? configured.scope,
+      model: view.model ?? configured.default,
+      default: configured.default,
+    };
+  };
+
+  /** A fresh trajectory's next run, with its scope resolved to the available catalog. */
   const freshModels = (
     view: Fresh,
     settings: ModelSettings,
@@ -361,15 +403,8 @@ export async function open(
     readonly model: ModelRef;
     readonly default: ModelRef;
   } => {
-    const configured = assertRoleModel("root", settings.roles);
-    const scope = view.scope ?? configured.scope;
-    const model = view.model ?? configured.default;
-    return {
-      models: scopedModels(settings, scope),
-      scope,
-      model,
-      default: configured.default,
-    };
+    const selection = freshSelection(view, settings);
+    return { ...selection, models: scopedModels(settings, selection.scope) };
   };
 
   /** Change the composer without moving the screen: the view that shows it keeps showing it. */
@@ -465,6 +500,152 @@ export async function open(
           swap(back);
         },
       });
+    });
+  };
+
+  /** The scope picker's tabs: the view's current choice when it has one, then each role exactly
+   * as stored — an unconfigured role opens as an empty draft. */
+  const scopeTargets = (
+    settings: ModelSettings,
+    current: CurrentChoice | undefined,
+  ): ScopeTarget[] => [
+    ...(current === undefined
+      ? []
+      : [
+          {
+            id: "current" as const,
+            label: current.label,
+            scope: current.scope,
+            current: current.model,
+          },
+        ]),
+    ...ROLES.map((role): ScopeTarget => {
+      const configured = settings.roles[role];
+      return {
+        id: role,
+        label: roleLabel(role),
+        scope: configured?.scope ?? [],
+        ...(configured?.default === undefined ? {} : { default: configured.default }),
+      };
+    }),
+  ];
+
+  /** The four-target editor. Saves stay staged per tab: an accepted save reflects into the draft,
+   * a refused one leaves it editable, and a late answer lands only while its picker is still up. */
+  const scopeEditor = (
+    back: View,
+    settings: ModelSettings,
+    current: CurrentChoice | undefined,
+    initial: ScopeTargetId,
+  ): ScopePicker => {
+    let live = settings;
+    const epoch = composerEpoch;
+    let picker: ScopePicker;
+    const save = (target: ScopeTargetId, selection: ScopeSelection): void => {
+      void (async () => {
+        try {
+          if (target === "current") {
+            if (back.kind === "transcript") {
+              const response = await call(() =>
+                client.api.conversations[":id"].scope.$post({
+                  param: { id: String(back.id) },
+                  json: { scope: selection.scope.map((ref) => ({ ...ref })) },
+                }),
+              );
+              const { scope } = await response.json();
+              picker.setSaved("current", { scope });
+            } else {
+              if (composerEpoch !== epoch) return;
+              const effective = freshSelection(composer, live);
+              assertScope(selection.scope);
+              assertInScope(selection.scope, effective.model);
+              updateComposer({
+                ...composer,
+                scope: selection.scope.map((ref) => ({ ...ref })),
+              });
+              picker.setSaved("current", { scope: selection.scope });
+            }
+          } else {
+            const role: Role = target;
+            if (selection.default === undefined)
+              throw new Error(`${roleLabel(role)} has no default: choose a default with Ctrl+D`);
+            const chosen = {
+              scope: selection.scope.map((ref) => ({ ...ref })),
+              default: { ...selection.default },
+            };
+            await call(() => client.api.models.roles.$post({ json: { role, ...chosen } }));
+            live = { ...live, roles: { ...live.roles, [role]: chosen } };
+            picker.setSaved(role, chosen);
+          }
+          if (mode.kind === "overlay" && mode.picker === picker) {
+            notice = undefined;
+            render();
+          }
+        } catch (error) {
+          if (mode.kind === "overlay" && mode.picker === picker) fail(error);
+        }
+      })();
+    };
+    picker = new ScopePicker(tui, live.models, scopeTargets(live, current), initial, save, () =>
+      swap(closeTo(back)),
+    );
+    return picker;
+  };
+
+  /** `/scoped-models`: edit this conversation's or this pending trajectory's scope first; Tab also
+   * reaches each role's saved settings. */
+  const showScopedModels = async (back: View): Promise<void> => {
+    await overlay(back, async () => {
+      const settings = await readSettings();
+      if (back.kind === "transcript") {
+        const response = await call(() =>
+          client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
+        );
+        const current = await response.json();
+        return scopeEditor(
+          back,
+          settings,
+          { label: "this conversation", scope: current.scope, model: current.model },
+          "current",
+        );
+      }
+      const effective = freshSelection(back, settings);
+      return scopeEditor(
+        back,
+        settings,
+        { label: "next conversation", scope: effective.scope, model: effective.model },
+        "current",
+      );
+    });
+  };
+
+  /** `/model-defaults`: open the same editor on the transcript's role, or on main for a fresh
+   * composer. An unconfigured role opens empty, ready to bootstrap from the catalog. */
+  const showModelDefaults = async (back: View): Promise<void> => {
+    await overlay(back, async () => {
+      const settings = await readSettings();
+      if (back.kind === "transcript") {
+        const response = await call(() =>
+          client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
+        );
+        const current = await response.json();
+        return scopeEditor(
+          back,
+          settings,
+          { label: "this conversation", scope: current.scope, model: current.model },
+          current.role,
+        );
+      }
+      const effective =
+        settings.roles.root === undefined ? undefined : freshSelection(back, settings);
+      return scopeEditor(
+        back,
+        settings,
+        effective === undefined
+          ? undefined
+          : { label: "next conversation", scope: effective.scope, model: effective.model },
+        "root",
+      );
     });
   };
 
@@ -701,6 +882,8 @@ export async function open(
   const commands = new Map<string, () => void>([
     ["/list", showList],
     ["/model", () => void showModels(place())],
+    ["/scoped-models", () => void showScopedModels(place())],
+    ["/model-defaults", () => void showModelDefaults(place())],
     ["/thinking", () => void showThinking("conversation", place())],
     ["/login", () => void showLogin(place())],
     ["/tree", () => showTree(place())],
