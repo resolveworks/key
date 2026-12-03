@@ -40,7 +40,7 @@ import type { api } from "./api.ts";
 import { TranscriptReplica } from "./client-transcript.ts";
 import { isHomePath } from "./cwd.ts";
 import type { FilterList } from "./filter-list.ts";
-import { dot, Footer, type Stats } from "./footer.ts";
+import { dot, Footer, type Stats, shortenHome } from "./footer.ts";
 import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
@@ -54,7 +54,7 @@ import {
   modelTarget,
   nextInScope,
 } from "./models.ts";
-import { provider } from "./prompt.ts";
+import { type Command, provider } from "./prompt.ts";
 import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingPicker } from "./thinking-picker.ts";
@@ -181,7 +181,6 @@ export async function open(
       throw error;
     }
   };
-  prompt.setAutocompleteProvider(provider(complete, leaving));
   /** The composer's draft, wherever it lives: the editor's text while open, its store while covered. */
   const composerDraft = (): string =>
     place().kind === "new" ? prompt.getText() : (drafts.get("new") ?? "");
@@ -741,15 +740,38 @@ export async function open(
     }
   };
 
-  /** The commands that open a view; each spends the draft it was typed into. */
-  const commands = new Map<string, () => void>([
-    ["/list", showList],
-    ["/model", () => void showModels(place())],
-    ["/scoped-models", () => void showScopes(place())],
-    ["/thinking", () => void showThinking(place())],
-    ["/login", () => void showLogin(place())],
-    ["/tree", () => showTree(place())],
-  ]);
+  /** A command that opens a view spends the draft it was typed into. */
+  const viewCommand = (name: string, description: string, show: () => void): Command => ({
+    name,
+    description,
+    submit: () => {
+      spend();
+      show();
+    },
+  });
+  const commands: Command[] = [
+    viewCommand("list", "list past conversations", showList),
+    viewCommand("tree", "fork from a transcript entry", () => showTree(place())),
+    viewCommand("model", "choose a model or startup default", () => void showModels(place())),
+    viewCommand(
+      "scoped-models",
+      "edit Main and Subagent shortlists",
+      () => void showScopes(place()),
+    ),
+    viewCommand("thinking", "set each role's thinking default", () => void showThinking(place())),
+    viewCommand("login", "configure a provider", () => void showLogin(place())),
+    {
+      name: "new",
+      description: "start fresh",
+      argumentHint: () => {
+        const cwd = leaving();
+        return cwd === undefined ? undefined : shortenHome(cwd);
+      },
+      // pi-tui wraps completed paths that contain spaces in double quotes.
+      submit: (argument) => retarget(argument?.replace(/^"(.*)"$/, "$1")),
+    },
+  ];
+  prompt.setAutocompleteProvider(provider(complete, commands));
 
   /** The host steps a transcript through its live model shortlist atomically, so concurrent
    * presses compose and scope edits take effect without changing the current model. */
@@ -804,15 +826,10 @@ export async function open(
   };
 
   prompt.onSubmit = (text: string): void => {
-    const command = commands.get(text.trim());
-    if (command !== undefined) {
-      spend();
-      command();
-      return;
-    }
-    const fresh = /^\/new(?:\s+(.+))?$/.exec(text.trim());
-    if (fresh !== null) {
-      retarget(fresh[1]);
+    const [, name, argument] = /^\/(\S+)(?:\s+(.+))?$/.exec(text.trim()) ?? [];
+    const command = commands.find((command) => command.name === name);
+    if (command !== undefined && (argument === undefined || command.argumentHint !== undefined)) {
+      command.submit(argument);
       return;
     }
     void send(place(), text);

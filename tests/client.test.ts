@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import {
+  type AutocompleteSuggestions,
   stripTerminalSequences,
   type Terminal,
   TUI_KEYBINDINGS,
@@ -125,6 +126,7 @@ class Fixture {
   selections: ModelSelections;
   thinking: Required<ThinkingDefaults> = { root: "high", worker: "high", researcher: "high" };
   modelDelay = 0;
+  completion?: AutocompleteSuggestions;
   runError?: string;
   conversationSaveDelay = 0;
   settingsSaveDelay = 0;
@@ -407,9 +409,7 @@ class Fixture {
       return c.body(null, 202);
     });
 
-    this.app.post("/api/complete", async (c) => {
-      return c.json(null);
-    });
+    this.app.post("/api/complete", (c) => c.json(this.completion ?? null));
   }
 }
 
@@ -769,19 +769,32 @@ describe("keybinds", () => {
   });
 });
 
-test("/new retargets locally and a failed launch leaves the prompt typed", async () => {
+test("/new accepts a quoted host completion and a failed launch leaves the prompt typed", async () => {
   const project = mkdtempSync(join(tmpdir(), "key-client-"));
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(project);
   const fixture = new Fixture();
-  const runError = "Error: not a directory: /key/file";
+  const runError = "Error: not a directory: /key/my project";
   fixture.runError = runError;
+  fixture.completion = {
+    prefix: "../my",
+    items: [{ value: '"../my project/"', label: "my project/" }],
+  };
   await fixture.start();
   const { terminal, session, screen } = await launch(fixture);
   try {
     await openTranscript(terminal, screen);
-    await press(terminal, "/new ../file");
+    await press(terminal, "/ne");
+    await until(() => screen().includes("/key/repo — start fresh"), "the command's directory hint");
+    await press(terminal, "\t");
+    await press(terminal, "../my");
+    await press(terminal, "\t");
+    await until(() => screen().includes('/new "../my project/"'), "the quoted path completion");
+    expect(fixture.requestsTo("POST", "/api/complete").map(({ body }) => JSON.parse(body))).toEqual(
+      [{ cwd: "/key/repo", text: "/new ../my", force: true }],
+    );
+
     await press(terminal, "\r");
-    await until(() => screen().includes("/key/file"), "the retargeted composer");
+    await until(() => screen().includes("/key/my project"), "the retargeted composer");
     expect(fixture.requestsTo("POST", "/api/cwd")).toEqual([]);
     expect(fixture.requestsTo("POST", "/api/run")).toEqual([]);
 
@@ -789,7 +802,7 @@ test("/new retargets locally and a failed launch leaves the prompt typed", async
     await press(terminal, "\r");
     await until(() => screen().includes(runError), "the run error");
     const [run] = fixture.requestsTo("POST", "/api/run");
-    expect(JSON.parse(run.body)).toEqual({ prompt: "keep this draft", cwd: "/key/file" });
+    expect(JSON.parse(run.body)).toEqual({ prompt: "keep this draft", cwd: "/key/my project" });
     expect(screen()).toContain("keep this draft");
   } finally {
     session.close();
