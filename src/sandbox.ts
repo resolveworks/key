@@ -10,7 +10,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import { dataDir, sandboxFile } from "./config.ts";
 import { noAnswer } from "./git.ts";
-import { RECALL_DIR } from "./recall.ts";
+import { RECALL_MOUNTS } from "./recall.ts";
 
 const home = homedir();
 // Where pnpm keeps its store operation locks, and where the session sockets live.
@@ -91,10 +91,7 @@ export function sandboxCommand(
     // The host home is private; only the declared mounts below enter it.
     "--tmpfs",
     home,
-    // The guide stays at the absolute path the system prompt names.
-    "--ro-bind",
-    RECALL_DIR,
-    RECALL_DIR,
+    ...RECALL_MOUNTS.flatMap(([source, destination]) => ["--ro-bind", source, destination]),
     // Recall reads the session store: SQLite's WAL serves a reader while the host writes, so this
     // mount is for reading only. Ahead of the declared mounts, so a manifest can still take it over.
     "--ro-bind",

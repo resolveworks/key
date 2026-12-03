@@ -1,5 +1,5 @@
 // The bwrap argv we build; enforcing it is bwrap's job.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -8,7 +8,7 @@ import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { dataDir } from "../src/config.ts";
 import { noAnswer } from "../src/git.ts";
-import { RECALL_DIR } from "../src/recall.ts";
+import { RECALL, RECALL_MOUNTS } from "../src/recall.ts";
 import { loadSandboxManifest, sandboxCommand, sandboxEnv } from "../src/sandbox.ts";
 import { fakeGit, setGitCheckout } from "./git.ts";
 
@@ -156,7 +156,7 @@ describe("sandboxCommand", () => {
     );
   });
 
-  test("mounts the bundled recall guide read-only at its prompt path", () => {
+  test("mounts the recall guide and installed record types together inside the private home", () => {
     const command = sandboxCommand(
       temp("key-sandbox-recall-"),
       daemon,
@@ -164,10 +164,23 @@ describe("sandboxCommand", () => {
       temp("key-sandbox-tmp-"),
       false,
     );
+    const privateHome = indexOf(command, "--tmpfs", home);
+    const [[guide, guidePath], [durable, durablePath], [ai, aiPath]] = RECALL_MOUNTS;
 
-    expect(indexOf(command, "--ro-bind", RECALL_DIR, RECALL_DIR)).toBeGreaterThan(
-      indexOf(command, "--tmpfs", home),
-    );
+    expect(RECALL).toContain(guidePath);
+    expect(indexOf(command, "--ro-bind", guide, guidePath)).toBeGreaterThan(privateHome);
+    expect(indexOf(command, "--ro-bind", durable, durablePath)).toBeGreaterThan(privateHome);
+    expect(indexOf(command, "--ro-bind", ai, aiPath)).toBeGreaterThan(privateHome);
+    expect([guidePath, durablePath, aiPath]).toEqual([
+      join(home, ".key-recall", "RECALL.md"),
+      join(home, ".key-recall", "pi-durable.d.ts"),
+      join(home, ".key-recall", "pi-ai.d.ts"),
+    ]);
+    const instructions = readFileSync(guide, "utf8");
+    expect(instructions).toContain("pi-durable.d.ts");
+    expect(instructions).toContain("pi-ai.d.ts");
+    expect(readFileSync(durable, "utf8")).toContain("export type EntryRecord");
+    expect(readFileSync(ai, "utf8")).toContain("export type Message");
   });
 
   test("no writable mount of home, and every writable mount is bound at its own path", () => {

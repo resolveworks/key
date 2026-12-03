@@ -106,16 +106,12 @@ XDG base directory spec:
 
 ### Recall
 
-Every conversation's system prompt says where to look when the user asks what was discussed,
-decided, or tried before, and names the bundled guide's absolute path. The model reads
-`recall/RECALL.md` only when the question needs it, then queries the session store directly: the
-guide names the SQLite tables, columns, record shapes, and fork-chain semantics, with copyable
-`sqlite3` and `jq` queries.
+Every conversation's system prompt points to `RECALL.md` for questions about what was discussed,
+decided, or tried before. The guide shows how to query the live SQLite database and points to the
+installed Pi Durable and Pi AI declarations for the JSON record types.
 
-Key mounts the bundled `recall/` directory read-only at the absolute path in the prompt. It also
-mounts its data directory read-only at `$XDG_DATA_HOME/key`, so those queries read the session
-store while the host writes it: SQLite's WAL serves a reader beside the writer. That mount is for
-reading — replies and edits still go through the host.
+Key mounts the guide, the declaration files, and its data directory read-only. SQLite's WAL lets
+agents query the store while the host writes it. Replies and edits still go through the host.
 
 A conversation's sandbox inherits key's environment. Each conversation has its own `/tmp` for the
 lifetime of the host. The runtime and home directories are masked, so paths needed there must be
