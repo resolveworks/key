@@ -19,11 +19,29 @@ to this guide, not in the current project:
 These queries read stored history, not the exact context sent to the model. Select the fields you
 need; a whole record can include large prompts or tool outputs.
 
+## Find this conversation's owner or fork source
+
+Replace `42` with the conversation ID in your `<recall>` prompt section:
+
+```bash
+sqlite3 -readonly "$DB" -cmd '.param set :id 42' <<'SQL'
+select owner_conversation_id,
+       record ->> '$.parent.conversationId' as fork_source_id,
+       record ->> '$.parent.at' as fork_entry_id
+  from conversations where id = :id;
+SQL
+```
+
+The owner is the conversation that delegated the task, not a source of inherited history. A fork
+source is where the inherited transcript came from, through the fork entry (inclusive). Repeat the
+lookup with either ID to follow that link. A new conversation started from scratch or a fork made
+without history has no link to a previous conversation.
+
 ## Find an earlier decision
 
-Start with user text from top-level conversations. Replace `42` with the current top-level
-conversation ID and use a phrase from the discussion. This skips the current conversation and
-excludes delegates.
+Start with user text from top-level conversations. Replace `42` with your conversation ID if you
+have no owner, or follow owner links to the top-level ID if you are a delegate. Use a phrase from
+the discussion. This skips the current top-level conversation and excludes delegates.
 
 ```bash
 sqlite3 -readonly "$DB" <<'SQL'
@@ -76,9 +94,8 @@ select id from conversations where owner_conversation_id = 42 order by id;
 
 ## Read a fork's transcript
 
-Delegation and fork ancestry are separate. A fork inherits its parent's entries through the fork
-point, inclusive. For conversation `42`, list the stored entries from oldest to newest, including
-inherited history:
+Replace `42` with the fork's conversation ID to list its stored entries from oldest to newest,
+including inherited history:
 
 ```bash
 sqlite3 -readonly "$DB" -cmd '.param set :id 42' <<'SQL'

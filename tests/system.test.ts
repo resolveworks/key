@@ -203,7 +203,10 @@ describe("foreground children", () => {
 
     const children = await childConversations(harness);
     expect(children).toHaveLength(1);
-    expect(JSON.stringify(await entries(harness, children[0].id))).toContain("worker report");
+    const childTranscript = await entries(harness, children[0].id);
+    expect(JSON.stringify(childTranscript)).toContain("worker report");
+    expect(shownSections(transcript).recall).toContain(`is ${parentId}.`);
+    expect(shownSections(childTranscript).recall).toContain(`is ${children[0].id}.`);
 
     // The parent kept the whole exchange in its own conversation: no fresh conversation took over.
     const all = await harness.commit(

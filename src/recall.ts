@@ -18,4 +18,4 @@ export const RECALL_MOUNTS = [
   ],
 ] as const;
 
-export const RECALL = `Questions about what was discussed, decided, or tried before live in Key's session store. Read ${guide} when you need to search past conversations.`;
+export const RECALL = `Read ${guide} to trace conversation ancestry or recall what was discussed, decided, or tried.`;

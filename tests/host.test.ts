@@ -966,10 +966,12 @@ describe("host", () => {
     // Its request carries the history it inherited, up to the entry it forked at and no further.
     expect(asked).toContain("say hello");
     expect(asked).not.toContain("again");
-    expect(grown.filter((entry) => entry.conversationId === fork).map(({ kind }) => kind)).toEqual([
-      "pi.user",
-      "pi.assistant",
-    ]);
+    const own = grown.filter((entry) => entry.conversationId === fork);
+    expect(own.map(({ kind }) => kind)).toEqual(["pi.user", "pi.system", "pi.assistant"]);
+    expect(own[1].model?.[0]).toMatchObject({
+      role: "system",
+      sections: { recall: expect.stringContaining(`is ${fork}.`) },
+    });
     expect(grown.at(-1)?.model?.[0]).toMatchObject({
       role: "assistant",
       content: [{ text: "the fork answers" }],

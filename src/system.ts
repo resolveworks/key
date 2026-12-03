@@ -261,7 +261,11 @@ export const keySystem = (git: Git) => {
         { tag: false },
       ),
       section("workspace", (input) => workspace(git, input.agent.cwd)),
-      section("recall", () => RECALL),
+      section(
+        "recall",
+        ({ conversationId }) =>
+          `Your conversation ID in Key's session store is ${conversationId}.\n${RECALL}`,
+      ),
       section("delegation_models", async (input, context) => {
         if (!input.agent.tools.some(({ name }) => name === DELEGATE)) return undefined;
         const selection = (await input.read.snapshot(ModelSelectionsDoc, context))?.subagent;
