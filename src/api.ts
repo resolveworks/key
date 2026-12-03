@@ -39,8 +39,6 @@ const MessageInput = compile(obj({ prompt: Prompt }));
 
 const ForkInput = compile(obj({ at: opt(num()) }));
 
-const CwdInput = compile(obj({ path: str({ minLength: 1 }), cwd: opt(str({ minLength: 1 })) }));
-
 const CompleteInput = compile(obj({ cwd: str({ minLength: 1 }), text: str(), force: opt(bool()) }));
 
 const RoleInput = oneOf(ROLES);
@@ -88,7 +86,6 @@ const index = `key host
   GET  /api/conversations/:id          one transcript window, then Chord deltas (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
   POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
-  POST /api/cwd                        {path, cwd?} → {cwd}: resolve a real directory on the host
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: message a conversation
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
@@ -232,14 +229,6 @@ export function api(host: Host) {
           const { prompt, cwd, model } = c.req.valid("json");
           const conversation = await host.run(cwd, prompt, { model });
           return c.json({ conversation }, 202);
-        },
-      )
-      .post(
-        "/api/cwd",
-        validator("json", (body) => accept(CwdInput.validate(body))),
-        (c) => {
-          const { path, cwd } = c.req.valid("json");
-          return c.json({ cwd: host.resolveCwd(path, cwd) });
         },
       )
       .get("/api/conversations/:id/models", async (c) =>

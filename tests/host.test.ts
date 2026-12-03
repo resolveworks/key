@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { appendText } from "@earendil-works/chord/delta";
 import {
   contentText,
@@ -96,6 +96,7 @@ describe("host", () => {
     const routes = body.split("\n").map((line) => line.trim().split(/\s+/).slice(0, 2).join(" "));
     expect(routes).toContain("GET /api/conversations");
     expect(routes).toContain("POST /api/run");
+    expect(routes).not.toContain("POST /api/cwd");
   });
 
   test("an unknown path is not found", async () => {
@@ -110,30 +111,23 @@ describe("host", () => {
     expect(await response.text()).toBe("no such conversation");
   });
 
-  test("new conversation paths resolve to real directories on the host", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "key-cwd-"));
-    const resolveCwd = (path: string, base?: string) =>
-      app.request("/api/cwd", {
+  test("starting in a missing directory or a file fails without creating a conversation", async () => {
+    const run = (cwd: string) =>
+      app.request("/api/run", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ path, cwd: base }),
+        body: JSON.stringify({ prompt: "hello", cwd }),
       });
 
-    const relative = await resolveCwd(".", cwd);
-    expect(relative.status).toBe(200);
-    expect(await relative.json()).toEqual({ cwd });
-    expect((await resolveCwd(join(cwd, "missing"))).status).toBe(500);
+    const missing = await run(join(cwd, "missing"));
+    expect(missing.status).toBe(500);
+    expect(await missing.text()).toContain("ENOENT");
 
     const file = join(cwd, "file");
     writeFileSync(file, "");
-    expect(await (await resolveCwd(file)).text()).toBe(`Error: not a directory: ${file}`);
-
-    const invalidRun = await app.request("/api/run", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "hello", cwd: join(cwd, "missing") }),
-    });
-    expect(invalidRun.status).toBe(500);
+    const notDirectory = await run(file);
+    expect(notDirectory.status).toBe(500);
+    expect(await notDirectory.text()).toBe(`Error: not a directory: ${file}`);
     expect(host.summaries).toEqual([]);
   });
 
@@ -1694,7 +1688,7 @@ describe("host", () => {
       app.request("/api/complete", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cwd, text, force }),
+        body: JSON.stringify({ cwd: `~/${relative(homedir(), cwd)}`, text, force }),
       });
 
     // A forced completion (tab) lists what the directory holds; a typed path narrows it; a line

@@ -125,7 +125,7 @@ class Fixture {
   selections: ModelSelections;
   thinking: Required<ThinkingDefaults> = { root: "high", worker: "high", researcher: "high" };
   modelDelay = 0;
-  cwdDelay = 0;
+  runError?: string;
   conversationSaveDelay = 0;
   settingsSaveDelay = 0;
   rejectConversationSave = false;
@@ -240,12 +240,6 @@ class Fixture {
         body: body ?? "",
       });
       await next();
-    });
-
-    this.app.post("/api/cwd", async (c) => {
-      const body = await c.req.json<{ readonly path: string; readonly cwd?: string }>();
-      if (this.cwdDelay > 0) await sleep(this.cwdDelay);
-      return c.json({ cwd: body.path });
     });
 
     this.app.get("/api/models", async (c) => {
@@ -387,6 +381,7 @@ class Fixture {
     });
 
     this.app.post("/api/run", async (c) => {
+      if (this.runError !== undefined) return c.text(this.runError, 500);
       const body = await c.req.json<{
         readonly prompt: string;
         readonly cwd: string;
@@ -720,6 +715,12 @@ describe("freshCwd", () => {
     expect(freshCwd("/key/elsewhere", undefined)).toBe("/key/elsewhere");
   });
 
+  test("a relative path starts at the old directory, deferring tilde expansion to the host", () => {
+    expect(freshCwd("../elsewhere", "/key/repo")).toBe("/key/elsewhere");
+    expect(freshCwd("~/elsewhere", "/key/repo")).toBe("~/elsewhere");
+    expect(freshCwd("../elsewhere", "~")).toBe("~/../elsewhere");
+  });
+
   test("unnamed, the abandoned conversation's directory is the default", () => {
     expect(freshCwd(undefined, "/key/repo")).toBe("/key/repo");
   });
@@ -766,6 +767,36 @@ describe("keybinds", () => {
     for (const action of Object.keys(keybinds))
       expect(action in TUI_KEYBINDINGS, action).toBe(true);
   });
+});
+
+test("/new retargets locally and a failed launch leaves the prompt typed", async () => {
+  const project = mkdtempSync(join(tmpdir(), "key-client-"));
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(project);
+  const fixture = new Fixture();
+  const runError = "Error: not a directory: /key/file";
+  fixture.runError = runError;
+  await fixture.start();
+  const { terminal, session, screen } = await launch(fixture);
+  try {
+    await openTranscript(terminal, screen);
+    await press(terminal, "/new ../file");
+    await press(terminal, "\r");
+    await until(() => screen().includes("/key/file"), "the retargeted composer");
+    expect(fixture.requestsTo("POST", "/api/cwd")).toEqual([]);
+    expect(fixture.requestsTo("POST", "/api/run")).toEqual([]);
+
+    await press(terminal, "keep this draft");
+    await press(terminal, "\r");
+    await until(() => screen().includes(runError), "the run error");
+    const [run] = fixture.requestsTo("POST", "/api/run");
+    expect(JSON.parse(run.body)).toEqual({ prompt: "keep this draft", cwd: "/key/file" });
+    expect(screen()).toContain("keep this draft");
+  } finally {
+    session.close();
+    await fixture.close();
+    cwd.mockRestore();
+    rmSync(project, { recursive: true, force: true });
+  }
 });
 
 describe("transcript streaming", () => {
@@ -1351,42 +1382,6 @@ describe("current model", () => {
       expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toMatchObject({
         prompt: "solo",
         model: flash,
-      });
-    } finally {
-      session.close();
-      await fixture.close();
-    }
-  });
-
-  test("a pending model survives the launch directory's slower answer", async () => {
-    const fixture = new Fixture();
-    fixture.cwdDelay = 200;
-    await fixture.start();
-    const terminal = new FakeTerminal();
-    const tui = new TuiMainScreen(terminal);
-    const session = await open(fixture.base, tui);
-    const screen = (): string =>
-      tui
-        .render(100)
-        .map((line) => stripTerminalSequences(line))
-        .join("\n");
-    try {
-      await until(() => screen().includes("/new <path>"), "the unresolved composer");
-      await press(terminal, "/model");
-      await press(terminal, "\r");
-      await until(() => screen().includes("current deepseek/flash"), "the model picker");
-      await press(terminal, "\x1b[B");
-      await press(terminal, "\r");
-      await until(() => screen().includes("new trajectory · type to start"), "the launch cwd");
-      expect(modelShown(screen(), "chat")).toBe(true);
-
-      await press(terminal, "still chat");
-      await press(terminal, "\r");
-      await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the pending run");
-      expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toMatchObject({
-        prompt: "still chat",
-        cwd: project,
-        model: chat,
       });
     } finally {
       session.close();

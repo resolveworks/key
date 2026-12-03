@@ -1,5 +1,5 @@
 // The host: one process owns the Session on SQLite and serves the transcripts over HTTP+SSE.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -46,7 +46,7 @@ import { Agents } from "./agents.ts";
 import { api } from "./api.ts";
 import { FileCredentialStore } from "./auth.ts";
 import { authFile, bind, dataDir, port, sessionFile } from "./config.ts";
-import { targetCwd } from "./cwd.ts";
+import { hostPath } from "./cwd.ts";
 import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
 import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
@@ -475,21 +475,14 @@ export class Host {
     force: boolean,
     signal: AbortSignal,
   ): Promise<AutocompleteSuggestions | null> {
-    return new CombinedAutocompleteProvider([], cwd).getSuggestions([text], 0, text.length, {
-      signal,
-      force,
-    });
+    const provider = new CombinedAutocompleteProvider([], hostPath(cwd));
+    return provider.getSuggestions([text], 0, text.length, { signal, force });
   }
 
-  /** Resolve a directory the client names against the host's filesystem. */
-  resolveCwd(path: string, cwd: string | undefined): string {
-    return targetCwd(path, cwd);
-  }
-
-  /** Start a root conversation in a directory the client has already resolved. An explicit model
-   * is used as-is; otherwise the main model default applies. */
+  /** Start a root conversation in a host directory, using the explicit model or the main default. */
   async run(cwd: string, prompt: string, choice?: { readonly model?: ModelRef }): Promise<number> {
-    cwd = targetCwd(cwd, undefined);
+    cwd = hostPath(cwd);
+    if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
     const catalog = await this.#catalog();
     const id = await this.#harness.commit(async (tx) => {
       const model = choice?.model ?? modelDefault("root", await tx.doc(ModelSelectionsDoc));

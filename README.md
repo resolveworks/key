@@ -88,6 +88,11 @@ key host     # own the session and serve the graph
 key          # connect the client from another terminal
 ```
 
+The fresh composer starts in the client's launch directory. Use `/new <path>` to choose another
+directory. Relative paths start from the composer's directory or, when leaving a conversation,
+its root project's directory. `~` means the host's home. The host checks the directory when
+you submit the first prompt.
+
 Key keeps configuration in `$XDG_CONFIG_HOME/key` and data in `$XDG_DATA_HOME/key`, following the
 XDG base directory spec:
 

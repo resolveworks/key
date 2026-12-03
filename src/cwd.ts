@@ -1,17 +1,11 @@
-import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
-/** A directory on the host: `~` is its home, and a relative path starts at the given directory. */
-export function targetCwd(path: string, base: string | undefined): string {
-  const home = homedir();
-  const expanded = path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path;
-  if (isAbsolute(expanded)) return directory(resolve(expanded));
-  if (base === undefined) throw new Error(`no directory to resolve ${path} against`);
-  return directory(resolve(base, expanded));
-}
+export const isHomePath = (path: string): boolean => path === "~" || path.startsWith("~/");
 
-function directory(path: string): string {
-  if (!statSync(path).isDirectory()) throw new Error(`not a directory: ${path}`);
-  return path;
+/** `~` names the host's home, not the client's. */
+export function hostPath(path: string): string {
+  const expanded = isHomePath(path) ? `${homedir()}${path.slice(1)}` : path;
+  if (!isAbsolute(expanded)) throw new Error(`no directory to resolve ${path} against`);
+  return resolve(expanded);
 }

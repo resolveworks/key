@@ -2,7 +2,7 @@
 // and every view's own draft — and renders the whole screen from that state on change.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AuthType } from "@earendil-works/pi-ai";
@@ -38,6 +38,7 @@ import type { ResponseFormat } from "hono/types";
 import { EventSource } from "undici";
 import type { api } from "./api.ts";
 import { TranscriptReplica } from "./client-transcript.ts";
+import { isHomePath } from "./cwd.ts";
 import type { FilterList } from "./filter-list.ts";
 import { dot, Footer, type Stats } from "./footer.ts";
 import type { Summary } from "./host.ts";
@@ -81,7 +82,7 @@ const configuration = (model: ModelInfo): ModelConfiguration => ({
 /** A fresh trajectory keeps its directory and explicit configuration until `/new` resets it. */
 type Fresh = {
   readonly kind: "new";
-  readonly cwd?: string;
+  readonly cwd: string;
   readonly configuration?: ModelConfiguration;
 };
 
@@ -122,7 +123,7 @@ export async function open(
 
   // All client state; every change flows through `render`, which derives the whole screen from it.
   /** The composer: retargeted by `/new`; a place in the ring only while its draft has text. */
-  let composer: Fresh = { kind: "new" };
+  let composer: Fresh = { kind: "new", cwd: process.cwd() };
   /** `/new` starts a new pending choice; a change of this epoch invalidates queued model steps. */
   let composerEpoch = 0;
   let mode: Mode = { kind: "view", view: composer };
@@ -302,11 +303,7 @@ export async function open(
       footer.show(undefined);
     } else if (mode.view.kind === "new") {
       showPrompt();
-      const instruction =
-        mode.view.cwd === undefined
-          ? "new trajectory · choose a directory with /new <path>"
-          : "new trajectory · type to start";
-      show([new Text(style.dim(instruction), 0, 0)]);
+      show([new Text(style.dim("new trajectory · type to start"), 0, 0)]);
       footer.show(mode.view.cwd, mode.view.configuration ?? defaultConfiguration);
     } else {
       const id = mode.view.id;
@@ -380,7 +377,7 @@ export async function open(
     else if (mode.kind === "list" && mode.back === previous) mode = { ...mode, back: next };
   };
 
-  /** Close an overlay onto the view it covered; the composer may have resolved its cwd meanwhile. */
+  /** Close an overlay onto the current version of the view it covered. */
   const closeTo = (back: View): View => (back.kind === "new" ? composer : back);
 
   const chooseConversation = async (
@@ -658,7 +655,10 @@ export async function open(
    * to retry. */
   const send = async (from: View, text: string): Promise<void> => {
     const value = text.trim();
-    if (value === "" || starting) return;
+    if (value === "") return;
+    // The editor clears on submit, before the host has accepted the draft.
+    prompt.setText(text);
+    if (starting) return;
     starting = true;
     try {
       let opened: number | undefined;
@@ -670,12 +670,11 @@ export async function open(
           }),
         );
       } else {
-        const cwd = freshCwd(undefined, from.cwd);
         const response = await call(() =>
           client.api.run.$post({
             json: {
               prompt: value,
-              cwd,
+              cwd: from.cwd,
               ...(from.configuration === undefined ? {} : { model: from.configuration.model }),
             },
           }),
@@ -729,14 +728,12 @@ export async function open(
     }
   };
 
-  /** Target the composer at a real host directory before a trajectory can start there. */
-  const retarget = async (named: string | undefined): Promise<void> => {
+  /** Retarget the composer without checking the host's filesystem until launch. */
+  const retarget = (named: string | undefined): void => {
     try {
-      const cwd = leaving();
-      const path = freshCwd(named, cwd);
-      const response = await call(() => client.api.cwd.$post({ json: { path, cwd } }));
+      const cwd = freshCwd(named, leaving());
       composerEpoch += 1;
-      updateComposer({ kind: "new", cwd: (await response.json()).cwd });
+      updateComposer({ kind: "new", cwd });
       spend();
       swap(composer);
     } catch (error) {
@@ -815,7 +812,7 @@ export async function open(
     }
     const fresh = /^\/new(?:\s+(.+))?$/.exec(text.trim());
     if (fresh !== null) {
-      void retarget(fresh[1]);
+      retarget(fresh[1]);
       return;
     }
     void send(place(), text);
@@ -932,18 +929,6 @@ export async function open(
 
   void readSettings().then(render).catch(fail);
 
-  // The launch directory is a hint: a remote host may not have it. An explicit `/new` that
-  // resolves first starts a new pending choice and wins over this slower answer.
-  const launchEpoch = composerEpoch;
-  void call(() => client.api.cwd.$post({ json: { path: process.cwd() } }))
-    .then(async (response) => {
-      const { cwd } = await response.json();
-      if (composerEpoch !== launchEpoch) return;
-      updateComposer({ ...composer, cwd });
-      render();
-    })
-    .catch(() => undefined);
-
   return {
     close: () => {
       stopWatching?.();
@@ -974,9 +959,15 @@ function saveCursor(conversation: number | undefined): void {
 
 /** Where `/new` runs next: its named path, else the directory of the place it leaves. */
 export function freshCwd(named: string | undefined, leaving: string | undefined): string {
-  const cwd = named ?? leaving;
-  if (cwd === undefined) throw new Error("choose a directory with /new <path>");
-  return cwd;
+  if (named === undefined) {
+    if (leaving === undefined) throw new Error("choose a directory with /new <path>");
+    return leaving;
+  }
+  if (isHomePath(named)) return named;
+  if (isAbsolute(named)) return resolve(named);
+  if (leaving === undefined) throw new Error(`no directory to resolve ${named} against`);
+  // Only the host knows how far `..` can climb above `~`.
+  return isHomePath(leaving) ? `${leaving}/${named}` : resolve(leaving, named);
 }
 
 /** What a conversation hands a fresh trajectory: a root's own directory, or for a child the
