@@ -1,165 +1,54 @@
 # Key
 
-Key is my personal harness for coding agents: a durable host and a terminal
-client for starting, steering, and observing work. It is a serious playground,
-built to evolve with me as I learn how I want to direct agents.
+Key is a minimal, self-hosted harness for coding agents. I built it to tune my
+own feedback loop: how I give agents work, steer them, and review what comes
+back. The idea is to control both the clients I use and how agents use my
+machine, without being tied to another product’s workflow.
 
-## Working with subagents
+Key is experimental and not intended for production use. Expect it to change
+substantially.
 
-The agent you talk to stays with the task. It can do the work itself or use
-`delegate` for independent assignments in parallel. The `role` determines what
-the subagent can do: a `worker` commits changes on a branch in its own git worktree;
-a `researcher` investigates read-only in the parent checkout. Each returns a report
-as a tool result in the conversation where you asked. The agent can inspect a
-worker’s branch, integrate changes, and answer you there.
+## How it works
 
-Open the conversation list to see each subagent’s transcript under its parent.
-Stopping the parent also stops its active subagents.
+The Linux host runs the agents and stores conversations in SQLite. You can
+close a client while work is running and reconnect later. If the host itself
+stops, restarting it recovers pending work from the database.
 
-## Models
+The terminal and the [Android client](https://github.com/resolveworks/key-android)
+use the same [host API](src/api.ts). Scripts can use it too, to start work or
+watch its progress.
 
-Main and Subagent each have a default model and an ordered shortlist. Workers
-and researchers share the Subagent settings. A default need not belong to the shortlist.
+Each conversation runs in a bubblewrap sandbox. The host configuration controls
+which extra paths are mounted for agents to use.
 
-- `/scoped-models`: Tab / Shift+Tab between Main and Subagent; toggle and reorder
-  shortlist members, then Ctrl+S saves that list. Ctrl+P toggles a provider,
-  Ctrl+A enables all models, and Ctrl+X clears the list. Esc discards unsaved edits.
-- `/model`: choose from all available models. Enter changes only the active
-  context, or selects the model for the fresh composer’s next conversation.
-  Tab / Shift+Tab between Main and Subagent; Ctrl+S saves that startup default
-  without changing the active model or any shortlist. The picker opens on the
-  tab for the active context; Esc closes it.
-- Ctrl+P / Ctrl+Shift+P: cycle the active context’s shortlist. From a model
-  outside the list, cycling enters at the first or last member. An empty list
-  cannot be cycled; it does not mean all models.
+The main agent can work directly or hand off a bounded task. A worker commits
+changes on its own branch in a Git worktree; a researcher investigates the
+project read-only. Both report back to the conversation you started, and you
+can open their transcripts from the conversation list.
 
-Shortlist edits apply to cycling immediately, including existing conversations,
-without changing their selected model. A conversation’s model survives host
-restarts and forks. Defaults only apply when starting without an explicit model;
-missing defaults and unavailable choices fail rather than choosing an alternative.
+Agents can [look up past conversations](recall/RECALL.md) when they need to
+know what was discussed, decided, or tried before.
 
-`delegate` accepts an optional canonical `provider/model-id` from the shared
-Subagent shortlist, or uses the Subagent default when omitted. `/thinking` still
-sets startup thinking levels independently for main, worker, and researcher.
-Model switches reapply the role’s setting, clamped to the selected model’s
-capabilities. The footer shows the selected model and its
-effective thinking level before the first message as well as during a conversation.
+## Try it locally
 
-## Host and clients
+You’ll need Linux, Node.js 22.19 or newer, pnpm, Git, and bubblewrap (`bwrap`).
 
-The host owns durable sessions and the work running through them. Clients are
-ways into that host, not owners of the work themselves. The terminal is the
-client I use now; the same architecture leaves room for mobile and automated
-clients, including clients that propose new work.
-
-`GET /api/conversations/:id` streams a bounded transcript window as named SSE events:
-
-- `snapshot`: `{ view, stats, contextTokens }`. Replaces the replica. Every connection starts
-  with one; a slow reader can receive another if Durable's backlog overflows.
-- `delta`: `{ ops, stats?, contextTokens? }`. Apply all view operations in order before publishing
-  the frame. Omitted metadata is unchanged; present `stats` replaces it wholesale.
-
-The operations are plain Chord tuples with inline paths relative to `view`. Path segments are
-literal object keys or numeric array indices. There are no path IDs or abbreviated tuples.
-
-| Tuple                              | Effect                                                        |
-| ---------------------------------- | ------------------------------------------------------------- |
-| `["s", path, value]`               | Set a value                                                   |
-| `["d", path]`                      | Delete a member or remove an array item                       |
-| `["a", path, text]`                | Append text to a string                                       |
-| `["t", path, count]`               | Drop `count` UTF-16 code units from the start of a string     |
-| `["p", path, index, count, items]` | Splice an array: remove `count` and insert `items` at `index` |
-| `["m", path, permutation]`         | Reorder an array: new item `i` is old item `permutation[i]`   |
-
-A delta applies only to its connection's replica. There is no SSE replay; reconnect for a fresh
-snapshot and use `/api/conversations/:id/entries` for missing settled history. See the
-[wire schema](src/transcript-wire.ts) and [host captures](tests/fixtures/transcript-v1/).
-
-The implementation will keep changing. The direction is a harness that remains
-mine to optimize and direct.
-
-## Usage
-
-Key needs Node 22.19+, pnpm, and bubblewrap.
+If you don’t already have a sandbox configuration, create `key/sandbox.json`
+under `$XDG_CONFIG_HOME` (normally `~/.config`) with `{"mount": []}`. That
+configuration adds no extra mounts to the conversation sandbox.
 
 ```sh
 pnpm add -g @resolveworks/key
-key host     # own the session and serve the graph
-key          # connect the client from another terminal
+KEY_BIND=127.0.0.1 key host
 ```
 
-The fresh composer starts in the client's launch directory. Use `/new <path>` to choose another
-directory. Relative paths start from the composer's directory or, when leaving a conversation,
-its root project's directory. `~` means the host's home. The host checks the directory when
-you submit the first prompt.
+The loopback bind matters: by default the host listens on all interfaces and
+does not authenticate clients.
 
-Key keeps configuration in `$XDG_CONFIG_HOME/key` and data in `$XDG_DATA_HOME/key`, following the
-XDG base directory spec:
+In another terminal, run `key` from the directory you want to work in. Use
+`/login` to connect a model provider and `/model` to choose a model, then give
+the agent a task. If you reconnect, use `/list` to reopen the conversation.
 
-| Variable          | Default                      | What it moves                                                       |
-| ----------------- | ---------------------------- | ------------------------------------------------------------------- |
-| `XDG_CONFIG_HOME` | `~/.config`                  | `key/auth.json` and `key/sandbox.json`                              |
-| `XDG_DATA_HOME`   | `~/.local/share`             | `key/session.sqlite` and `key/worktrees/`                           |
-| `KEY_PORT`        | `7317`                       | the host's port; the client follows unless `KEY_HOST` names another |
-| `KEY_BIND`        | `0.0.0.0`                    | the interface the host listens on, every one by default             |
-| `KEY_HOST`        | `http://127.0.0.1:$KEY_PORT` | the client's host                                                   |
+## License
 
-### Recall
-
-Every conversation's system prompt points to `RECALL.md` for questions about what was discussed,
-decided, or tried before. The guide shows how to query the live SQLite database and points to the
-installed Pi Durable and Pi AI declarations for the JSON record types.
-
-Key mounts the guide, the declaration files, and its data directory read-only. SQLite's WAL lets
-agents query the store while the host writes it. Replies and edits still go through the host.
-
-A conversation's sandbox inherits key's environment. Each conversation has its own `/tmp` for the
-lifetime of the host. The runtime and home directories are masked, so paths needed there must be
-mounted in `sandbox.json`. Workers write their assigned checkout; researchers read theirs.
-
-### Host as a systemd user service
-
-```ini
-[Unit]
-Description=Key host
-
-[Service]
-ExecStart=%h/.local/share/pnpm/bin/key host
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
-```sh
-systemctl --user enable --now key
-```
-
-## Development
-
-From a checkout:
-
-```sh
-pnpm install
-pnpm host
-```
-
-In another terminal, connect the client:
-
-```sh
-pnpm client
-```
-
-`pnpm build` compiles the published artifact into `dist/`; `pnpm host` and `pnpm client` run the
-source directly.
-
-```sh
-pnpm check
-pnpm test
-```
-
-Behavior tests live under `tests/`. Git hooks live in `.githooks`:
-
-```sh
-git config core.hooksPath .githooks
-```
+[AGPL-3.0-only](LICENSE)
