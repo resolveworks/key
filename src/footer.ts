@@ -85,14 +85,6 @@ function cacheHitRate(view: TranscriptView): number | undefined {
   return prompt > 0 ? (usage.cacheRead / prompt) * 100 : undefined;
 }
 
-/**
- * The green dot the list and the footer put before a conversation: filled while its own run
- * streams, hollow once it settles.
- */
-export function dot(streaming: boolean): string {
-  return streaming ? style.success("●") : style.dim("○");
-}
-
 /** A transcript's agent doc: every conversation is created in a directory. */
 type Agent = AgentState & ModelConfiguration & { readonly cwd: string };
 
@@ -162,7 +154,8 @@ export class Footer implements Component {
     spent.push(this.#context(used, stats.contextWindow));
 
     const live = view.docs["pi.live"] as LiveState | undefined;
-    return `${dot(live?.run !== undefined)} ${spent.join(" ")}`;
+    const activity = live?.run === undefined ? style.dim("○") : style.success("●");
+    return `${activity} ${spent.join(" ")}`;
   }
 
   /** `12.4%/1.0M`, red past 90% and amber past 70%. */

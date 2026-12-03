@@ -16,7 +16,6 @@ import { Hono } from "hono";
 import { type SSEStreamingApi, streamSSE } from "hono/streaming";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cycle, freshCwd, inheritCwd, keybinds, open, rows, stepList } from "../src/client.ts";
-import { dot } from "../src/footer.ts";
 import type { Summary } from "../src/host.ts";
 import {
   type ModelInfo,
@@ -592,116 +591,61 @@ describe("stepList", () => {
 });
 
 describe("rows", () => {
-  const warning = style.warning("!");
-  const worker = style.dim("worker:");
-  const researcher = style.dim("researcher:");
   const labels = (listed: readonly Summary[]) => rows(listed).map(({ label }) => label);
-  /** The column a row's title starts in, styles aside. */
-  const start = (label: string, title: string): number =>
-    stripTerminalSequences(label).indexOf(title);
 
-  test("a row is one line — place, mark, title — with no id and no description column", () => {
-    const listed = [{ ...summary(1234, false), title: "rework the /list rows" }];
-    expect(rows(listed)).toEqual([
-      { value: "1234", label: `${style.dim("repo")}  ${dot(false)}   rework the /list rows` },
-    ]);
-    // The id is an internal counter: no row spells it.
-    expect(labels(listed).some((label) => label.includes("1234"))).toBe(false);
-  });
-
-  test("the place is the root's own directory; the rows below it are blanks of the same width", () => {
-    const listed = [
-      { ...summary(9, false), title: "rework the /list rows" },
-      { ...child(10, "list-rows"), title: "does SelectList paint descriptions?" },
-    ];
-    expect(labels(listed)).toEqual([
-      `${style.dim("repo")}  ${dot(false)}   rework the /list rows`,
-      // The place column (4 + its gap) and the depth indent precede the role and title.
-      `        ${dot(false)}   ${worker} does SelectList paint descriptions?`,
-    ]);
-    // A child's own directory is its worktree, and appears nowhere in the list.
-    expect(labels(listed).some((label) => label.includes("worktrees"))).toBe(false);
-  });
-
-  test("two roots in one directory both say its place, and their titles start together", () => {
-    const listed = [
-      { ...summary(9, false), cwd: "/key/elsewhere", title: "the newer" },
-      child(10, "late"),
-      { ...summary(3, false), cwd: "/key/elsewhere", title: "the older" },
-      child(2, "fix"),
-    ];
-    expect(labels(listed)).toEqual([
-      `${style.dim("elsewhere")}  ${dot(false)}   the newer`,
-      `${" ".repeat(11)}  ${dot(false)}   ${worker} late`,
-      `${style.dim("elsewhere")}  ${dot(false)}   the older`,
-      `${" ".repeat(11)}  ${dot(false)}   ${worker} fix`,
-    ]);
-  });
-
-  test("a place is a directory's own name, however long the path above it", () => {
+  test("an idle root shows just its directory name and title, with no id or description column", () => {
     const cwd = join(homedir(), "Projects/key");
-    expect(labels([{ ...summary(1, false), cwd }])).toEqual([
-      `${style.dim("key")}  ${dot(false)}   task 1`,
+    const listed = [{ ...summary(1234, false), cwd, title: "rework the /list rows" }];
+    expect(rows(listed)).toEqual([
+      { value: "1234", label: `${style.dim("key")}  rework the /list rows` },
     ]);
   });
 
-  test("a narrower place pads to the widest, so titles start in one column", () => {
+  test("root status colors the icon and directory name, and root titles still line up", () => {
     const listed = [
-      { ...summary(4, false), cwd: "/key/elsewhere", title: "the newer" },
-      { ...summary(3, false), cwd: "/key/repo", title: "the older" },
+      { ...summary(4, false, 0, true), cwd: "/key/elsewhere" },
+      summary(3, true),
+      summary(2, false),
     ];
-    const drawn = labels(listed);
-    expect(drawn[1]).toBe(`${style.dim("repo".padEnd(9))}  ${dot(false)}   the older`);
-    expect(start(drawn[0], "the newer")).toBe(start(drawn[1], "the older"));
+    expect(labels(listed)).toEqual([
+      `${style.success("● elsewhere")}  task 4`,
+      `${style.warning("! repo")}${" ".repeat(7)}task 3`,
+      `${style.dim("repo")}${" ".repeat(9)}task 2`,
+    ]);
   });
 
-  test("the dot streams and the bang asks; the bang's empty slot keeps the title in its column", () => {
-    const root = summary(1, false);
-    const quiet = labels([root, child(6, "quiet", false, true)])[1];
-    const asked = labels([root, child(7, "asked", true, true)])[1];
-    expect(quiet).toBe(`        ${dot(true)}   ${worker} quiet`);
-    expect(asked).toBe(`        ${dot(true)} ${warning} ${worker} asked`);
-    expect(start(quiet, "quiet")).toBe(start(asked, "asked"));
-  });
-
-  test("delegated roles are readable labels ahead of the title", () => {
-    // The label is the role the host assigned, never something a title suggests: a worker named
-    // after an investigation is still a worker, and a researcher asked a question is a researcher.
-    const listed: readonly Summary[] = [
-      child(1, "investigate-the-list"),
+  test("each root names its directory, while delegates keep the indent and show their roles", () => {
+    const listed = [
+      summary(9, false),
+      child(10, "investigate-the-list"),
+      summary(3, false),
       researcherChild(2, "does SelectList paint descriptions?"),
     ];
     expect(labels(listed)).toEqual([
-      `  ${dot(false)}   ${worker} investigate-the-list`,
-      `  ${dot(false)}   ${researcher} does SelectList paint descriptions?`,
+      `${style.dim("repo")}  task 9`,
+      `        ${style.dim("worker:")} investigate-the-list`,
+      `${style.dim("repo")}  task 3`,
+      `        ${style.dim("researcher:")} does SelectList paint descriptions?`,
     ]);
   });
 
-  test("a root has no role label or reserved role column", () => {
-    const listed: readonly Summary[] = [
-      { ...summary(1, false), title: "first root" },
-      { ...child(2, "list-rows"), title: "list-rows" },
-      { ...summary(3, false), title: "second root" },
+  test("delegated status colors the icon and role, but not the title", () => {
+    const listed = [
+      summary(1, false),
+      child(2, "working", false, true),
+      { ...researcherChild(3, "researching"), streaming: true },
+      child(4, "asked", true),
     ];
-    const drawn = labels(listed);
-    expect(drawn).toEqual([
-      `${style.dim("repo")}  ${dot(false)}   first root`,
-      `        ${dot(false)}   ${worker} list-rows`,
-      `${style.dim("repo")}  ${dot(false)}   second root`,
+    expect(labels(listed)).toEqual([
+      `${style.dim("repo")}  task 1`,
+      `        ${style.success("● worker:")} working`,
+      `        ${style.success("● researcher:")} researching`,
+      `        ${style.warning("! worker:")} asked`,
     ]);
   });
 
-  test("a delegated row keeps its streaming dot and its bang", () => {
-    const root = summary(1, false);
-    const listed: readonly Summary[] = [
-      root,
-      { ...researcherChild(2, "asked", true), streaming: true },
-    ];
-    expect(labels(listed)[1]).toBe(`        ${dot(true)} ${warning} ${researcher} asked`);
-  });
-
-  test("while no root has a directory, no place column and no gap precede the mark", () => {
-    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual([`${dot(false)}   task 1`]);
+  test("a root without a directory has no label or place column", () => {
+    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual(["task 1"]);
   });
 
   test("an empty list is no rows at all", () => {

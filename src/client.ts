@@ -32,6 +32,7 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { type ClientResponse, hc } from "hono/client";
 import type { ResponseFormat } from "hono/types";
@@ -40,7 +41,7 @@ import type { api } from "./api.ts";
 import { TranscriptReplica } from "./client-transcript.ts";
 import { isHomePath } from "./cwd.ts";
 import type { FilterList } from "./filter-list.ts";
-import { dot, Footer, type Stats, shortenHome } from "./footer.ts";
+import { Footer, type Stats, shortenHome } from "./footer.ts";
 import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
 import { LoginPicker, LoginView } from "./login-ui.ts";
@@ -998,32 +999,27 @@ export function inheritCwd(summaries: readonly Summary[], id: number): string | 
   return root.cwd;
 }
 
-/** The list's rows, one line each read left to right: the root's place on its own row, the mark,
- * and the title. There is no right-hand column, so a title takes whatever the terminal has left. */
+/** A root wears its directory name; a delegate wears its role. The title takes the rest of the line. */
 export function rows(summaries: readonly Summary[]): SelectItem[] {
-  /** A root's place as a person reads it — its directory's own name — on its own row only. */
-  const place = (summary: Summary): string | undefined =>
-    summary.role === "root" && summary.cwd !== undefined ? basename(summary.cwd) : undefined;
-  const places = summaries.map(place);
-  // The column is as wide as the widest place in the list, and absent when no root has one yet:
-  // a column of blanks would indent every row for nothing. On a child's row the column is blanks,
-  // so the titles line up.
-  const width = Math.max(0, ...places.map((name) => name?.length ?? 0));
+  const places = summaries.map((summary) =>
+    summary.role === "root" && summary.cwd !== undefined
+      ? statusLabel(summary, basename(summary.cwd) || summary.cwd)
+      : "",
+  );
+  const width = Math.max(0, ...places.map(visibleWidth));
   return summaries.map((summary, at) => {
-    const name = places[at];
-    const column =
-      width === 0
-        ? ""
-        : `${name === undefined ? " ".repeat(width) : style.dim(name.padEnd(width))}  `;
-    return { value: String(summary.id), label: `${column}${mark(summary)} ${summary.title}` };
+    const place = places[at];
+    const column = width === 0 ? "" : `${place}${" ".repeat(width - visibleWidth(place) + 2)}`;
+    const indent = "  ".repeat(summary.depth);
+    const role = summary.role === "root" ? "" : `${statusLabel(summary, `${summary.role}:`)} `;
+    return { value: String(summary.id), label: `${column}${indent}${role}${summary.title}` };
   });
 }
 
-/** A child's role is explicit text; a root needs no label. */
-function mark({ depth, streaming, attention, role }: Summary): string {
-  const state = `${dot(streaming)} ${attention ? style.warning("!") : " "}`;
-  const label = role === "root" ? "" : ` ${style.dim(`${role}:`)}`;
-  return `${"  ".repeat(depth)}${state}${label}`;
+function statusLabel({ streaming, attention }: Summary, label: string): string {
+  if (attention) return style.warning(`! ${label}`);
+  if (streaming) return style.success(`● ${label}`);
+  return style.dim(label);
 }
 
 /** The places that need a human as a ring: a drafted composer first, then the attention
