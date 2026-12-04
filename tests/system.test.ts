@@ -1,7 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, FauxProviderHandle, FauxResponseStep } from "@earendil-works/pi-ai";
 import {
-  createModels,
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
@@ -17,7 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Git } from "../src/git.ts";
-import { type ModelSelection, ModelSelectionsDoc } from "../src/models.ts";
+import { ModelPreferencesDoc, type ModelSelection } from "../src/models.ts";
 import { keySystem, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { fakeGit, gitCalls, resetGit } from "./git.ts";
 import {
@@ -70,15 +69,13 @@ function roleSetup(): KeySetup {
 /** The role setup with groq registered but unconfigured, as a host that has not logged in. */
 function unauthenticatedSetup(): KeySetup {
   const setup = roleSetup();
-  const models = createModels();
-  models.setProvider(setup.faux.provider);
-  models.setProvider(groqProvider());
-  return { ...setup, models };
+  setup.models.setProvider(groqProvider());
+  return setup;
 }
 
 async function setSubagent(harness: Harness, selection: ModelSelection): Promise<void> {
   await harness.commit(async (tx) => {
-    (await tx.doc(ModelSelectionsDoc)).subagent = selection;
+    (await tx.doc(ModelPreferencesDoc)).subagent = selection;
   }, context);
 }
 
@@ -483,9 +480,7 @@ describe("delegation models", () => {
 
     expect(failures).toHaveLength(2);
     for (const failure of failures)
-      expect(JSON.stringify(failure)).toContain(
-        "subagent: model groq/openai/gpt-oss-20b is not available",
-      );
+      expect(JSON.stringify(failure)).toContain("no model for subagent: set one with /model");
     expect(JSON.stringify(transcript)).toContain("continued after the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
@@ -511,7 +506,7 @@ describe("delegation models", () => {
 
     expect(rejected).toMatchObject({ role: "toolResult", isError: true });
     expect(JSON.stringify(rejected)).toContain(
-      "subagent: model groq/openai/gpt-oss-20b is not available",
+      "subagent: groq/openai/gpt-oss-20b is not in the model scope",
     );
     expect(JSON.stringify(transcript)).toContain("recovered from the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
@@ -528,11 +523,11 @@ describe("delegation models", () => {
     const duringCheckout: Git = async (args, cwd) => {
       if (args[0] === "worktree" && args[1] === "add")
         await harness.commit(async (tx) => {
-          (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [tertiary], default: tertiary };
+          (await tx.doc(ModelPreferencesDoc)).subagent = { scope: [tertiary], default: tertiary };
         }, context);
       return fakeGit(args, cwd);
     };
-    setup.registry.install(keySystem(duringCheckout));
+    setup.registry.install(keySystem(duringCheckout, setup.models));
     resetGit();
 
     const parent: FauxResponseStep = (request) =>
@@ -551,7 +546,7 @@ describe("delegation models", () => {
     const worker = await childFor(harness, WORKER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(MODEL);
-    expect(await harness.snapshot(ModelSelectionsDoc, context)).toMatchObject({
+    expect(await harness.snapshot(ModelPreferencesDoc, context)).toMatchObject({
       subagent: { scope: [tertiary], default: tertiary },
     });
   });
@@ -631,7 +626,7 @@ describe("delegation models", () => {
   });
 
   it("shows one shared model configuration and updates it before the next request", async () => {
-    const { faux, harness } = await fresh();
+    const { faux, harness } = await fresh(roleSetup());
     faux.setResponses([
       fauxAssistantMessage("first answer"),
       fauxAssistantMessage("second answer"),
@@ -656,5 +651,40 @@ describe("delegation models", () => {
     shown = shownSections(await entries(harness, conversation)).delegation_models ?? "";
     expect(shown).toContain("subagent: faux/faux-1, faux/faux-2 (default faux/faux-2)");
     expect(shown).not.toMatch(/(?:worker|researcher):/);
+  });
+
+  it("advertises only the available shortlist and default as the catalog changes", async () => {
+    const setup = roleSetup();
+    const { faux, harness } = await fresh(setup);
+    let connected = true;
+    setup.models.setProvider({
+      ...faux.provider,
+      filterModels: (models) =>
+        connected ? models : models.filter(({ id }) => id !== alternate.modelId),
+    });
+    await setSubagent(harness, { scope: [MODEL, alternate, tertiary], default: alternate });
+    faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage("answer")));
+
+    const { submission, conversation } = await run(harness, "first");
+    expect((await submission.wait(context)).status).toBe("done");
+    const handle = await harness.conversation(conversation, context);
+    if (handle === undefined) throw new Error(`no conversation #${conversation}`);
+    const shown = async () => shownSections(await entries(harness, conversation)).delegation_models;
+    const available = "subagent: faux/faux-1, faux/faux-2, faux/faux-3 (default faux/faux-2)";
+    expect(await shown()).toContain(available);
+
+    connected = false;
+    const second = await handle.submit({ type: "input", content: "second" }, context);
+    expect((await second.wait(context)).status).toBe("done");
+    expect(await shown()).toContain(
+      "No subagent default is available; specify a model from the shortlist.",
+    );
+    expect(await shown()).toContain("subagent: faux/faux-1, faux/faux-3 (default (unset))");
+    expect(await shown()).not.toContain("faux/faux-2");
+
+    connected = true;
+    const third = await handle.submit({ type: "input", content: "third" }, context);
+    expect((await third.wait(context)).status).toBe("done");
+    expect(await shown()).toContain(available);
   });
 });

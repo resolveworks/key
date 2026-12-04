@@ -15,7 +15,7 @@ import {
   fauxToolCall,
   type JsonObject,
   type Message,
-  type Models,
+  type MutableModels,
   type Usage,
 } from "@earendil-works/pi-ai";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
@@ -33,7 +33,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
-import { MODEL_TARGETS, ModelSelectionsDoc } from "../src/models.ts";
+import { MODEL_TARGETS, ModelPreferencesDoc, scopeEdit } from "../src/models.ts";
 import { keySystem } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
@@ -54,7 +54,7 @@ afterEach(() => {
 /** What a host process carries across a restart: its provider, models, and registry. */
 export type KeySetup = {
   readonly faux: FauxProviderHandle;
-  readonly models: Models;
+  readonly models: MutableModels;
   readonly registry: Registry;
 };
 
@@ -63,7 +63,7 @@ export function keySetup(faux: FauxProviderHandle = fauxProvider()): KeySetup {
   models.setProvider(faux.provider);
   const registry = createRegistry();
   registry.install(CodingTools);
-  registry.install(keySystem(fakeGit));
+  registry.install(keySystem(fakeGit, models));
   registry.install(Agents);
   return { faux, models, registry };
 }
@@ -86,7 +86,7 @@ export async function openKey(
   );
   // Every foreground child runs the faux model, using the shared subagent default.
   await harness.commit(async (tx) => {
-    (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [{ ...MODEL }], default: { ...MODEL } };
+    (await tx.doc(ModelPreferencesDoc)).subagent = { scope: [{ ...MODEL }], default: { ...MODEL } };
   }, context);
   return harness;
 }
@@ -107,7 +107,7 @@ const flash = { provider: "deepseek", modelId: "deepseek-flash" } as const;
 
 /** What one host process runs on: the models it serves and the storage it keeps. */
 export type HostSetup = {
-  readonly models: Models;
+  readonly models: MutableModels;
   readonly storage: Storage;
 };
 
@@ -131,7 +131,7 @@ export async function openHost(
   const host = new Host({
     models: setup.models,
     storage: setup.storage,
-    extensions: [CodingTools, keySystem(fakeGit), Agents],
+    extensions: [CodingTools, keySystem(fakeGit, setup.models), Agents],
     port: 0,
     hostname: "127.0.0.1",
     manifest: sandbox,
@@ -140,7 +140,7 @@ export async function openHost(
   if (options.defaults ?? true) {
     for (const target of MODEL_TARGETS) {
       await host.setModelDefault(target, flash);
-      await host.setModelScope(target, [flash]);
+      await host.editModelScope(target, scopeEdit([], [flash]));
     }
   }
   return host;

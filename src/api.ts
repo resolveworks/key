@@ -45,8 +45,15 @@ const RoleInput = oneOf(ROLES);
 
 const ModelTargetInput = oneOf(MODEL_TARGETS);
 
+const ModelRefsInput = arr(ModelRefInput, { uniqueItems: true });
+
 const ModelScopeInput = compile(
-  obj({ target: ModelTargetInput, scope: arr(ModelRefInput, { uniqueItems: true }) }),
+  obj({
+    target: ModelTargetInput,
+    add: ModelRefsInput,
+    remove: ModelRefsInput,
+    order: ModelRefsInput,
+  }),
 );
 
 const ModelDefaultInput = compile(
@@ -91,8 +98,10 @@ const index = `key host
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
-  GET  /api/models                     the available catalog and Main/Subagent model selections
-  POST /api/models/scope               {target, scope}: replace one target's shortlist
+  GET  /api/models                     the available catalog and effective Main/Subagent selections
+  POST /api/models/scope               {target, add, remove, order}: edit one target's shortlist
+                                        add appends available models; remove forgets named choices
+                                        order reorders named members in place; [] leaves their order alone
   POST /api/models/default             {target, provider, modelId}: point one target's default
   GET  /api/conversations/:id/models   a conversation's role and model
   POST /api/conversations/:id/model    {provider, modelId}: switch its model
@@ -261,8 +270,8 @@ export function api(host: Host) {
         "/api/models/scope",
         validator("json", (body) => accept(ModelScopeInput.validate(body))),
         async (c) => {
-          const { target, scope } = c.req.valid("json");
-          await host.setModelScope(target, scope);
+          const { target, ...edit } = c.req.valid("json");
+          await host.editModelScope(target, edit);
           return c.body(null, 202);
         },
       )

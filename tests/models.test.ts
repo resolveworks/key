@@ -25,14 +25,14 @@ test("models share a subagent target without changing the actual roles", () => {
 
 describe("model defaults", () => {
   test("a target without a default names itself and the command that sets one", () => {
-    expect(() => modelDefault("subagent", { subagent: { scope: [opus] } })).toThrow(
+    expect(() => modelDefault("subagent", { scope: [opus] })).toThrow(
       "no model for subagent: set one with /model",
     );
   });
 
   test("a target with a default returns it, whether or not its scope lists it", () => {
-    expect(modelDefault("root", { root: { scope: [], default: sonnet } })).toEqual(sonnet);
-    expect(modelDefault("root", { root: { scope: [opus], default: sonnet } })).toEqual(sonnet);
+    expect(modelDefault("root", { scope: [], default: sonnet })).toEqual(sonnet);
+    expect(modelDefault("root", { scope: [opus], default: sonnet })).toEqual(sonnet);
   });
 });
 

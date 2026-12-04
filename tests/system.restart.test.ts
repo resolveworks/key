@@ -5,7 +5,7 @@ import type { AssistantMessage, FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { AgentDoc, type ConversationRecord, type Harness } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ModelSelectionsDoc } from "../src/models.ts";
+import { ModelPreferencesDoc } from "../src/models.ts";
 import { FakeEnv } from "./git.ts";
 import {
   entries,
@@ -95,7 +95,7 @@ describe("restart", () => {
     opened.push(second);
     // Changing startup preferences must not reselect the resumed child's model.
     await second.commit(async (tx) => {
-      (await tx.doc(ModelSelectionsDoc)).subagent = { scope: [alternate], default: alternate };
+      (await tx.doc(ModelPreferencesDoc)).subagent = { scope: [alternate], default: alternate };
     }, context);
     const finish: FauxResponseStep = (request) => {
       if (requestText(request.messages).includes("do the work"))
@@ -110,7 +110,7 @@ describe("restart", () => {
     if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
     expect((await resumed.wait(context)).status).toBe("done");
 
-    expect((await second.snapshot(ModelSelectionsDoc, context))?.subagent).toEqual({
+    expect((await second.snapshot(ModelPreferencesDoc, context))?.subagent).toEqual({
       scope: [alternate],
       default: alternate,
     });

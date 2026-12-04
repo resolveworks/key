@@ -49,6 +49,12 @@ In another terminal, run `key` from the directory you want to work in. Use
 `/login` to connect a model provider and `/model` to choose a model, then give
 the agent a task. If you reconnect, use `/list` to reopen the conversation.
 
+`/scoped-models` sets the ordered shortlists for cycling, independently of
+startup defaults. Only available models appear in pickers and shortlists.
+Key remembers your choices when a provider is disconnected and restores them
+when it becomes available again. It doesn't pick a replacement default or
+change an existing conversation's model.
+
 ## License
 
 [AGPL-3.0-only](LICENSE)

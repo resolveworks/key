@@ -10,6 +10,7 @@ import {
   fauxText,
   fauxToolCall,
   type JsonObject,
+  type MutableModels,
 } from "@earendil-works/pi-ai";
 import {
   type AgentState,
@@ -25,7 +26,13 @@ import { dataDir } from "../src/config.ts";
 import type { Stats } from "../src/footer.ts";
 import type { Host, Summary } from "../src/host.ts";
 import type { LoginEvent, ProviderInfo } from "../src/login.ts";
-import type { ModelInfo, ModelSelections, ModelTarget } from "../src/models.ts";
+import {
+  type ModelInfo,
+  type ModelSelections,
+  type ModelTarget,
+  type ScopeEdit,
+  scopeEdit,
+} from "../src/models.ts";
 import { AGENT_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { type TranscriptDelta, TranscriptSnapshot } from "../src/transcript-wire.ts";
 import {
@@ -64,6 +71,7 @@ const plain: ModelRef = { provider: "deepseek", modelId: "deepseek-plain" };
 describe("host", () => {
   let host: Host;
   let cwd: string;
+  let models: MutableModels;
   let faux: ReturnType<typeof fauxProvider>;
   let app: ReturnType<typeof api>;
 
@@ -78,7 +86,9 @@ describe("host", () => {
         { id: "deepseek-plain", reasoning: false },
       ],
     });
-    host = await openHost(hostSetup(faux));
+    const setup = hostSetup(faux);
+    models = setup.models;
+    host = await openHost(setup);
     host.resume();
     // In-process: `app.request()` answers without a port, exactly as `hono request` drives it.
     app = host.app;
@@ -131,7 +141,7 @@ describe("host", () => {
     expect(host.summaries).toEqual([]);
   });
 
-  test("the host lists the available catalog and the stored model selections", async () => {
+  test("the host lists the available catalog and the effective model selections", async () => {
     const { selections, models } = await getModels();
     expect(selections).toEqual({
       root: { scope: [flash], default: flash },
@@ -322,7 +332,7 @@ describe("host", () => {
   test("the thinking defaults are clamped to each conversation's model", async () => {
     expect((await setThinking("root", "xhigh")).status).toBe(202);
     expect((await setThinking("worker", "xhigh")).status).toBe(202);
-    await host.setModelScope("subagent", [plain]);
+    await host.editModelScope("subagent", scopeEdit([flash], [plain]));
     await host.setModelDefault("subagent", plain);
 
     const answer = route(turn("summed"), { "task for a": turn("a answers") });
@@ -342,7 +352,7 @@ describe("host", () => {
     expect((await getModels(local.app)).selections).toEqual({});
 
     // A shortlist alone is not a default: only starting without an explicit model needs one.
-    await local.setModelScope("root", [flash]);
+    await local.editModelScope("root", scopeEdit([], [flash]));
     await expect(local.run(cwd, "say hello")).rejects.toThrow(
       "no model for root: set one with /model",
     );
@@ -506,7 +516,7 @@ describe("host", () => {
 
     const duplicate = await setModelScope("root", [flash, flash]);
     expect(duplicate.status).toBe(500);
-    expect(await duplicate.text()).toContain("scope");
+    expect(await duplicate.text()).toContain("expected unique items");
 
     const unknown = await setModelScope("root", [flash, { provider: "nope", modelId: "model" }]);
     expect(unknown.status).toBe(500);
@@ -515,29 +525,65 @@ describe("host", () => {
     expect((await setModelScope("root", [chat, flash])).status).toBe(202);
     expect((await getModels()).selections.root).toEqual({ scope: [chat, flash], default: flash });
 
-    // A known model whose provider is not configured stays in the shortlist: only selecting it fails.
     const knownUnavailable: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
-    expect((await setModelScope("root", [flash, knownUnavailable])).status).toBe(202);
-    expect((await getModels()).selections.root).toEqual({
-      scope: [flash, knownUnavailable],
-      default: flash,
-    });
+    const unavailable = await setModelScope("root", [flash, knownUnavailable]);
+    expect(unavailable.status).toBe(500);
+    expect(await unavailable.text()).toContain("model groq/openai/gpt-oss-20b is not available");
+    expect((await getModels()).selections.root).toEqual({ scope: [chat, flash], default: flash });
 
     // A cleared shortlist is valid and leaves the default in place.
     expect((await setModelScope("root", [])).status).toBe(202);
     expect((await getModels()).selections.root).toEqual({ scope: [], default: flash });
   });
 
-  test("cycling to a shortlisted model whose provider is not configured fails without moving", async () => {
-    const groq: ModelRef = { provider: "groq", modelId: "openai/gpt-oss-20b" };
-    await setModels("root", [flash, groq], flash);
-    const id = await startRun("hello");
-    await answered(id, "hello");
+  test("disconnecting a provider hides its preferences without rewriting them or existing chats", async () => {
+    const other = fauxProvider({ provider: "other", models: [{ id: "model" }] });
+    const preferred = { provider: "other", modelId: "model" };
+    let connected = true;
+    models.setProvider({
+      ...other.provider,
+      auth: {
+        apiKey: { name: "Other", resolve: async () => (connected ? { auth: {} } : undefined) },
+      },
+    });
+    expect((await setModels("root", [flash, preferred, chat, plain], preferred)).status).toBe(202);
+    other.setResponses([fauxAssistantMessage("hello")]);
+    const pinned = await runId("hello from other");
+    await answered(pinned, "hello");
+    faux.setResponses([fauxAssistantMessage("hello")]);
+    const cycling = await host.run(cwd, "hello from flash", { model: flash });
+    await answered(cycling, "hello");
 
-    const failed = await cycleModel(id, "forward");
-    expect(failed.status).toBe(500);
-    expect(await failed.text()).toContain("model groq/openai/gpt-oss-20b is not available");
-    expect(await conversationModelsOf(id)).toEqual({ role: "root", model: flash });
+    connected = false;
+    const disconnected = await getModels();
+    expect(disconnected.models.some(({ provider }) => provider === "other")).toBe(false);
+    expect(disconnected.selections.root).toEqual({ scope: [flash, chat, plain] });
+    expect(await conversationModelsOf(pinned)).toEqual({ role: "root", model: preferred });
+    await expect(host.run(cwd, "no fallback")).rejects.toThrow("no model for root");
+    expect(await (await cycleModel(cycling, "forward")).json()).toMatchObject({ model: chat });
+    expect(await (await cycleModel(cycling, "backward")).json()).toMatchObject({ model: flash });
+
+    expect((await setModelScope("root", [chat, flash])).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [chat, flash] });
+    connected = true;
+    expect((await getModels()).selections.root).toEqual({
+      scope: [chat, preferred, flash],
+      default: preferred,
+    });
+  });
+
+  test("a stale shortlist draft leaves a newly available preference alone", async () => {
+    const other = fauxProvider({ provider: "other", models: [{ id: "model" }] });
+    const preferred = { provider: "other", modelId: "model" };
+    models.setProvider(other.provider);
+    expect((await setModelScope("root", [flash, preferred, chat])).status).toBe(202);
+    models.deleteProvider("other");
+    const draft = (await getModels()).selections.root?.scope ?? [];
+    expect(draft).toEqual([flash, chat]);
+    models.setProvider(other.provider);
+
+    expect((await editModelScope("root", scopeEdit(draft, []))).status).toBe(202);
+    expect((await getModels()).selections.root).toEqual({ scope: [preferred], default: flash });
   });
 
   test("switching models clamps to the role's thinking target and restores it on the way back", async () => {
@@ -598,7 +644,7 @@ describe("host", () => {
     faux.setResponses([fauxAssistantMessage("hello")]);
     const first = await openHost(setup);
     first.resume();
-    await first.setModelScope("root", [flash, chat, plain]);
+    await first.editModelScope("root", scopeEdit([flash], [flash, chat, plain]));
     await first.setModelDefault("root", flash);
     const id = await first.run(cwd, "hello");
     await settled(first, id);
@@ -1829,7 +1875,7 @@ describe("host", () => {
     });
   }
 
-  /** The available catalog and the stored selections, as `/model` reads them. */
+  /** The available catalog and effective selections, as `/model` reads them. */
   async function getModels(targetApp: Host["app"] = app) {
     return (await (await targetApp.request("/api/models")).json()) as {
       readonly selections: ModelSelections;
@@ -1848,12 +1894,17 @@ describe("host", () => {
     return await setModelDefault(target, defaultRef);
   }
 
-  /** Replace one target's shortlist. */
+  /** Edit one target's shortlist as a fresh model settings draft. */
   async function setModelScope(target: ModelTarget, scope: readonly ModelRef[]): Promise<Response> {
+    const before = (await getModels()).selections[target]?.scope ?? [];
+    return editModelScope(target, scopeEdit(before, scope));
+  }
+
+  async function editModelScope(target: ModelTarget, edit: ScopeEdit): Promise<Response> {
     return app.request("/api/models/scope", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ target, scope }),
+      body: JSON.stringify({ target, ...edit }),
     });
   }
 

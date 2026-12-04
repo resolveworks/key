@@ -52,10 +52,13 @@ import { contextTokens as activeContextTokens, type Stats } from "./footer.ts";
 import { answer, git } from "./git.ts";
 import { LoginSession, type ProviderInfo } from "./login.ts";
 import {
-  assertScope,
+  applyScopeEdit,
+  availableModelKeys,
+  effectiveSelection,
+  effectiveSelections,
   type ModelInfo,
+  ModelPreferencesDoc,
   type ModelSelections,
-  ModelSelectionsDoc,
   type ModelTarget,
   modelDefault,
   modelKey,
@@ -63,6 +66,7 @@ import {
   modelTarget,
   nextInScope,
   type Role,
+  type ScopeEdit,
 } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
 import { AGENT_INSTRUCTIONS, delegationOf, keySystem, RESEARCHER_INSTRUCTIONS } from "./system.ts";
@@ -106,7 +110,7 @@ export async function production(): Promise<HostOptions> {
     models,
     manifest,
     storage: await openNodeSqliteStorage(sessionFile()),
-    extensions: [CodingTools, keySystem(git), Agents],
+    extensions: [CodingTools, keySystem(git, models), Agents],
     port: port(),
     hostname: bind(),
   };
@@ -193,18 +197,18 @@ export class Host {
     return activeContextTokens(await conversation.context(context));
   }
 
-  /** The available catalog and each target's stored model selection. */
+  /** The available catalog and each target's effective model selection. */
   async modelSettings(): Promise<{
     readonly selections: ModelSelections;
     readonly models: readonly ModelInfo[];
   }> {
-    const [models, selections, thinking] = await Promise.all([
+    const [models, preferences, thinking] = await Promise.all([
       this.#options.models.getAvailable(),
-      this.#stored(ModelSelectionsDoc),
+      this.#stored(ModelPreferencesDoc),
       this.thinkingDefaults(),
     ]);
     return {
-      selections,
+      selections: effectiveSelections(preferences, availableModelKeys(models)),
       models: models.map((model) => ({
         provider: model.provider,
         id: model.id,
@@ -232,13 +236,15 @@ export class Host {
     }, context);
   }
 
-  /** Replace one target's shortlist; every ref is catalog-known, and an empty shortlist is valid. */
-  async setModelScope(target: ModelTarget, scope: readonly ModelRef[]): Promise<void> {
-    assertScope(scope);
-    for (const ref of scope) this.#model(ref);
+  /** Edit the saved shortlist without overwriting choices absent from the draft. */
+  async editModelScope(target: ModelTarget, edit: ScopeEdit): Promise<void> {
+    const available = await this.#catalog();
+    for (const ref of edit.add) this.#requireAvailable(available, ref);
     await this.#harness.commit(async (tx) => {
-      const selections = await tx.doc(ModelSelectionsDoc);
-      selections[target] = { ...selections[target], scope: scope.map((ref) => ({ ...ref })) };
+      const preferences = await tx.doc(ModelPreferencesDoc);
+      const current = preferences[target];
+      const scope = applyScopeEdit(current?.scope ?? [], edit);
+      preferences[target] = { ...current, scope: scope.map((ref) => ({ ...ref })) };
     }, context);
   }
 
@@ -247,7 +253,7 @@ export class Host {
     const catalog = await this.#catalog();
     this.#requireAvailable(catalog, ref);
     await this.#harness.commit(async (tx) => {
-      const selections = await tx.doc(ModelSelectionsDoc);
+      const selections = await tx.doc(ModelPreferencesDoc);
       const current = selections[target] ?? { scope: [] };
       selections[target] = { ...current, default: { ...ref } };
     }, context);
@@ -338,9 +344,8 @@ export class Host {
       const conversationId = id as ConversationId;
       const current = await this.#conversationModels(tx, conversationId);
       const target = modelTarget(current.role);
-      const scope = (await tx.doc(ModelSelectionsDoc))[target]?.scope ?? [];
+      const { scope } = effectiveSelection((await tx.doc(ModelPreferencesDoc))[target], catalog);
       const next = nextInScope(scope, current.model, direction);
-      this.#requireAvailable(catalog, next);
       const thinkingLevel = clampThinkingLevel(
         this.#model(next),
         await this.#thinkingFor(tx, current.role),
@@ -428,8 +433,7 @@ export class Host {
 
   /** The keys of authenticated models a stored ref may name. */
   async #catalog(): Promise<ReadonlySet<string>> {
-    const models = await this.#options.models.getAvailable();
-    return new Set(models.map(({ provider, id }) => modelKey({ provider, modelId: id })));
+    return availableModelKeys(await this.#options.models.getAvailable());
   }
 
   /** A ref from the available catalog, or the failure that says why it cannot be selected now. */
@@ -486,8 +490,10 @@ export class Host {
     if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
     const catalog = await this.#catalog();
     const id = await this.#harness.commit(async (tx) => {
-      const model = choice?.model ?? modelDefault("root", await tx.doc(ModelSelectionsDoc));
-      this.#requireAvailable(catalog, model);
+      const model =
+        choice?.model ??
+        modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
+      if (choice?.model !== undefined) this.#requireAvailable(catalog, model);
       const thinkingLevel = clampThinkingLevel(
         this.#model(model),
         await this.#thinkingFor(tx, "root"),

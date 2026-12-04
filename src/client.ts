@@ -1,6 +1,7 @@
 // A dumb terminal chat: all state lives in the host; the client keeps which view is open —
 // and every view's own draft — and renders the whole screen from that state on change.
 
+import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,7 +13,6 @@ import {
   type Cursor,
   type EntryRecord,
   type InboxState,
-  type ModelRef,
   type Page,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
@@ -56,6 +56,7 @@ import {
   modelName,
   modelTarget,
   nextInScope,
+  type ScopeEdit,
 } from "./models.ts";
 import { type Command, provider } from "./prompt.ts";
 import { ScopePicker } from "./scope-picker.ts";
@@ -367,7 +368,7 @@ export async function open(
     }
   };
 
-  /** The catalog and the stored model selections, read fresh whenever a model choice needs them. */
+  /** Read the effective model settings fresh whenever a model choice needs them. */
   const readSettings = async () => {
     const response = await call(() => client.api.models.$get());
     const settings = await response.json();
@@ -481,11 +482,15 @@ export async function open(
     await overlay(back, async () => {
       const settings = await readSettings();
       let picker: ScopePicker;
-      const save = async (target: ModelTarget, scope: readonly ModelRef[]): Promise<void> => {
+      const save = async (target: ModelTarget, edit: ScopeEdit): Promise<void> => {
         try {
-          const stored = scope.map((ref) => ({ ...ref }));
-          await call(() => client.api.models.scope.$post({ json: { target, scope: stored } }));
-          picker.setSaved(target, stored);
+          const { add, remove, order } = edit;
+          await call(() =>
+            client.api.models.scope.$post({
+              json: { target, add: [...add], remove: [...remove], order: [...order] },
+            }),
+          );
+          picker.setSaved(target, order);
           if (mode.kind === "overlay" && mode.picker === picker) {
             notice = undefined;
             render();
@@ -848,7 +853,10 @@ export async function open(
           (candidate) =>
             modelKey({ provider: candidate.provider, modelId: candidate.id }) === modelKey(model),
         );
-        if (available === undefined) throw new Error(`model ${modelName(model)} is not available`);
+        assert(
+          available !== undefined,
+          `shortlist model ${modelName(model)} is missing from the catalog`,
+        );
         updateComposer({ ...composer, configuration: configuration(available) });
         if (mode.kind !== "view" || mode.view.kind !== "new") return;
         notice = undefined;

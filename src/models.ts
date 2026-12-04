@@ -22,6 +22,13 @@ export type ModelSelection = {
 
 export type ModelSelections = Partial<Record<ModelTarget, ModelSelection>>;
 
+/** An edit to the shortlist the user saw, not a replacement for saved preferences. */
+export type ScopeEdit = {
+  readonly add: readonly ModelRef[];
+  readonly remove: readonly ModelRef[];
+  readonly order: readonly ModelRef[];
+};
+
 /** A resolved model and its effective thinking level. */
 export type ModelConfiguration = {
   readonly model: ModelRef;
@@ -38,7 +45,8 @@ export type ModelInfo = {
   readonly thinkingLevel: ModelThinkingLevel;
 };
 
-export const ModelSelectionsDoc = defineDoc<ModelSelections>({
+/** Saved preferences survive changes to the available catalog. */
+export const ModelPreferencesDoc = defineDoc<ModelSelections>({
   kind: "key.model-selections",
   version: 1,
   scope: "session",
@@ -70,6 +78,55 @@ export function modelName(ref: ModelRef): string {
   return `${ref.provider}/${ref.modelId}`;
 }
 
+export function availableModelKeys(
+  models: readonly Pick<ModelInfo, "provider" | "id">[],
+): ReadonlySet<string> {
+  return new Set(models.map(({ provider, id }) => modelKey({ provider, modelId: id })));
+}
+
+export function effectiveSelection(
+  selection: ModelSelection | undefined,
+  available: ReadonlySet<string>,
+): ModelSelection {
+  const includes = (ref: ModelRef) => available.has(modelKey(ref));
+  const preferred = selection?.default;
+  return {
+    scope: selection?.scope.filter(includes) ?? [],
+    ...(preferred !== undefined && includes(preferred) ? { default: preferred } : {}),
+  };
+}
+
+export function effectiveSelections(
+  preferences: ModelSelections,
+  available: ReadonlySet<string>,
+): ModelSelections {
+  const selections: ModelSelections = {};
+  for (const target of MODEL_TARGETS) {
+    if (preferences[target] !== undefined)
+      selections[target] = effectiveSelection(preferences[target], available);
+  }
+  return selections;
+}
+
+export function scopeEdit(before: readonly ModelRef[], after: readonly ModelRef[]): ScopeEdit {
+  const difference = (left: readonly ModelRef[], right: readonly ModelRef[]) => {
+    const keys = new Set(right.map(modelKey));
+    return left.filter((ref) => !keys.has(modelKey(ref)));
+  };
+  return { add: difference(after, before), remove: difference(before, after), order: after };
+}
+
+/** Reorder only the named members; unseen preferences keep their slots among retained models. */
+export function applyScopeEdit(scope: readonly ModelRef[], edit: ScopeEdit): ModelRef[] {
+  assertScope(edit.order);
+  const members = new Map([...scope, ...edit.add].map((ref) => [modelKey(ref), ref]));
+  for (const ref of edit.remove) members.delete(modelKey(ref));
+  const ordered = edit.order.filter((ref) => members.has(modelKey(ref)));
+  const slots = new Set(ordered.map(modelKey));
+  let next = 0;
+  return [...members].map(([key, ref]) => (slots.has(key) ? ordered[next++] : ref));
+}
+
 /** Reject a scope that lists the same model twice. An empty scope is a valid saved shortlist. */
 export function assertScope(scope: readonly ModelRef[]): void {
   const seen = new Set<string>();
@@ -80,9 +137,9 @@ export function assertScope(scope: readonly ModelRef[]): void {
   }
 }
 
-/** A target's configured default, or the command that sets it. */
-export function modelDefault(target: ModelTarget, selections: ModelSelections): ModelRef {
-  const ref = selections[target]?.default;
+/** A target's effective default, or the command that sets one. */
+export function modelDefault(target: ModelTarget, selection: ModelSelection): ModelRef {
+  const ref = selection.default;
   if (ref === undefined) throw new Error(`no model for ${target}: set one with /model`);
   return ref;
 }

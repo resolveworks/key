@@ -8,7 +8,6 @@ import {
   configure,
   defineExtension,
   defineTool,
-  type ModelRef,
   section,
   type TaskId,
   type ToolExecutionApi,
@@ -19,10 +18,10 @@ import {
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { answer, type Git } from "./git.ts";
 import {
-  type ModelSelections,
-  ModelSelectionsDoc,
+  availableModelKeys,
+  effectiveSelection,
+  ModelPreferencesDoc,
   modelDefault,
-  modelKey,
   modelName,
 } from "./models.ts";
 import { RECALL } from "./recall.ts";
@@ -130,26 +129,6 @@ async function answerOfRun(
   return contentText(message.content, "");
 }
 
-/** The shared subagent default or an explicit member of its shortlist. */
-function delegationModel(
-  selections: ModelSelections,
-  requested: string | undefined,
-  available: ReadonlySet<string>,
-  catalog: Models,
-): ModelRef {
-  const ref =
-    requested === undefined
-      ? modelDefault("subagent", selections)
-      : selections.subagent?.scope.find((member) => modelName(member) === requested);
-  if (ref === undefined) throw new Error(`subagent: ${requested} is not in the model scope`);
-  if (!available.has(modelKey(ref))) {
-    if (catalog.getModel(ref.provider, ref.modelId) === undefined)
-      throw new Error(`subagent: unknown model ${modelName(ref)}`);
-    throw new Error(`subagent: model ${modelName(ref)} is not available`);
-  }
-  return { ...ref };
-}
-
 function delegateTool(git: Git) {
   const Delegate = defineTool({
     name: DELEGATE,
@@ -191,16 +170,18 @@ function delegateTool(git: Git) {
       let worktree: string | undefined;
       if (child === undefined) {
         const parentCwd = (await api.agent(context)).cwd;
-        const available = new Set(
-          (await api.models.getAvailable()).map(({ provider, id }) =>
-            modelKey({ provider, modelId: id }),
-          ),
+        const available = availableModelKeys(
+          await api.models.getAvailable(undefined, { signal: context.abortSignal }),
         );
-        const ref = await api.commit(
-          async (tx) =>
-            delegationModel(await tx.doc(ModelSelectionsDoc), model, available, api.models),
-          context,
-        );
+        const ref = await api.commit(async (tx) => {
+          const preferences = await tx.doc(ModelPreferencesDoc);
+          const selection = effectiveSelection(preferences.subagent, available);
+          if (model === undefined) return { ...modelDefault("subagent", selection) };
+          const requested = selection.scope.find((member) => modelName(member) === model);
+          if (requested === undefined)
+            throw new Error(`subagent: ${model} is not in the model scope`);
+          return { ...requested };
+        }, context);
         if (worker) {
           if (parentCwd === undefined) throw new Error("delegate: no cwd to make a worktree from");
           worktree = await ensureWorker(name, api.taskId, git, parentCwd);
@@ -250,7 +231,7 @@ function delegateTool(git: Git) {
 }
 
 /** The host's system: regular conversations, with foreground subagents at their calls. */
-export const keySystem = (git: Git) => {
+export const keySystem = (git: Git, models: Models) => {
   const Delegate = delegateTool(git);
   return defineExtension({
     name: "key",
@@ -268,10 +249,20 @@ export const keySystem = (git: Git) => {
       ),
       section("delegation_models", async (input, context) => {
         if (!input.agent.tools.some(({ name }) => name === DELEGATE)) return undefined;
-        const selection = (await input.read.snapshot(ModelSelectionsDoc, context))?.subagent;
-        const scope = selection?.scope.map(modelName).join(", ") || "(none)";
-        const saved = selection?.default === undefined ? "(unset)" : modelName(selection.default);
-        return `Omit model to use the subagent default; specify model only when another scoped model better fits the task.\nsubagent: ${scope} (default ${saved})`;
+        const [preferences, available] = await Promise.all([
+          input.read.snapshot(ModelPreferencesDoc, context),
+          models.getAvailable(undefined, { signal: context.abortSignal }),
+        ]);
+        const { scope, default: preferred } = effectiveSelection(
+          preferences?.subagent,
+          availableModelKeys(available),
+        );
+        if (preferred === undefined && scope.length === 0) return "No subagent models available.";
+        const instruction =
+          preferred === undefined
+            ? "No subagent default is available; specify a model from the shortlist."
+            : "Omit model to use the subagent default; specify model only when another scoped model better fits the task.";
+        return `${instruction}\nsubagent: ${scope.map(modelName).join(", ") || "(none)"} (default ${preferred === undefined ? "(unset)" : modelName(preferred)})`;
       }),
     ],
     tools: [Delegate],

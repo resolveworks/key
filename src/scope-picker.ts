@@ -12,6 +12,8 @@ import {
   modelKey,
   modelName,
   modelTargetLabel,
+  type ScopeEdit,
+  scopeEdit,
 } from "./models.ts";
 import { TabPicker } from "./role-picker.ts";
 import { style } from "./theme.ts";
@@ -19,22 +21,17 @@ import { style } from "./theme.ts";
 type TargetState = {
   readonly default?: ModelRef;
   draft: ModelRef[];
-  saved: ModelRef[];
-};
-
-type Row = {
-  readonly ref: ModelRef;
-  readonly model: ModelInfo | undefined;
+  saved: readonly ModelRef[];
 };
 
 const refOf = (model: ModelInfo): ModelRef => ({ provider: model.provider, modelId: model.id });
 
-const cloneScope = (scope: readonly ModelRef[]): ModelRef[] => scope.map((ref) => ({ ...ref }));
+const keyOf = (model: ModelInfo): string => modelKey(refOf(model));
 
 const draftFor = (selection?: ModelSelection): TargetState => ({
   default: selection?.default,
-  draft: cloneScope(selection?.scope ?? []),
-  saved: cloneScope(selection?.scope ?? []),
+  draft: [...(selection?.scope ?? [])],
+  saved: selection?.scope ?? [],
 });
 
 const sameScope = (a: readonly ModelRef[], b: readonly ModelRef[]): boolean =>
@@ -45,22 +42,20 @@ const modelLabel = (model: ModelInfo): string => {
   return `${model.id}${name} [${model.provider}]`;
 };
 
-const searchText = (row: Row): string =>
-  row.model === undefined
-    ? modelName(row.ref)
-    : `${row.model.provider} ${row.model.provider}/${row.model.id} ${row.model.id}${row.model.name === "" ? "" : ` ${row.model.name}`}`;
+const searchText = ({ provider, id, name }: ModelInfo): string =>
+  `${provider} ${provider}/${id} ${id} ${name}`;
 
 export class ScopePicker extends TabPicker<ModelTarget> {
   #models: readonly ModelInfo[];
   #states: Record<ModelTarget, TargetState>;
-  #onSave: (target: ModelTarget, scope: readonly ModelRef[]) => void;
-  #list: FilterList<Row>;
+  #onSave: (target: ModelTarget, edit: ScopeEdit) => void;
+  #list: FilterList<ModelInfo>;
 
   constructor(
     tui: TUI,
     models: readonly ModelInfo[],
     selections: ModelSelections,
-    onSave: (target: ModelTarget, scope: readonly ModelRef[]) => void,
+    onSave: (target: ModelTarget, edit: ScopeEdit) => void,
     onCancel: () => void,
   ) {
     super(tui, "root", MODEL_TARGETS, modelTargetLabel, "model");
@@ -68,8 +63,8 @@ export class ScopePicker extends TabPicker<ModelTarget> {
     this.#states = { root: draftFor(selections.root), subagent: draftFor(selections.subagent) };
     this.#onSave = onSave;
     this.#list = new FilterList(tui, {
-      keyOf: (row) => modelKey(row.ref),
-      item: (row) => ({ label: this.#rowLabel(row) }),
+      keyOf,
+      item: (model) => ({ label: this.#rowLabel(model) }),
       search: searchText,
       empty: (query) => (query === "" ? "no models available" : "no matching models"),
       placeholder: "type to narrow",
@@ -86,8 +81,8 @@ export class ScopePicker extends TabPicker<ModelTarget> {
   /** Reflect a scope the host accepted. */
   setSaved(target: ModelTarget, scope: readonly ModelRef[]): void {
     const state = this.#states[target];
-    state.draft = cloneScope(scope);
-    state.saved = cloneScope(scope);
+    state.draft = [...scope];
+    state.saved = scope;
     this.refresh();
   }
 
@@ -124,25 +119,25 @@ export class ScopePicker extends TabPicker<ModelTarget> {
   }
 
   #save(): void {
-    this.#onSave(this.tab, cloneScope(this.#state.draft));
+    const { saved, draft } = this.#state;
+    this.#onSave(this.tab, scopeEdit(saved, [...draft]));
   }
 
   #toggleMember(): void {
-    const row = this.#list.selected;
-    if (row === undefined) return;
+    const model = this.#list.selected;
+    if (model === undefined) return;
     const draft = this.#state.draft;
-    const key = modelKey(row.ref);
+    const key = keyOf(model);
     const index = draft.findIndex((ref) => modelKey(ref) === key);
-    if (index < 0) draft.push({ ...row.ref });
+    if (index < 0) draft.push(refOf(model));
     else draft.splice(index, 1);
     this.refresh();
   }
 
   #toggleProvider(): void {
-    const row = this.#list.selected;
-    if (row?.model === undefined) return;
-    const provider = row.model.provider;
-    const providerModels = this.#models.filter((model) => model.provider === provider);
+    const selected = this.#list.selected;
+    if (selected === undefined) return;
+    const providerModels = this.#models.filter((model) => model.provider === selected.provider);
     const draft = this.#state.draft;
     const present = new Set(draft.map(modelKey));
     const keys = providerModels.map((model) => modelKey(refOf(model)));
@@ -180,10 +175,10 @@ export class ScopePicker extends TabPicker<ModelTarget> {
   }
 
   #move(delta: -1 | 1): void {
-    const row = this.#list.selected;
-    if (row === undefined) return;
+    const model = this.#list.selected;
+    if (model === undefined) return;
     const draft = this.#state.draft;
-    const key = modelKey(row.ref);
+    const key = keyOf(model);
     const index = draft.findIndex((ref) => modelKey(ref) === key);
     if (index < 0) return;
     const next = index + delta;
@@ -193,31 +188,12 @@ export class ScopePicker extends TabPicker<ModelTarget> {
     this.refresh();
   }
 
-  #rowsFor(state: TargetState): readonly Row[] {
-    const rows: Row[] = [];
-    const seen = new Set<string>();
-    const byKey = new Map(this.#models.map((model) => [modelKey(refOf(model)), model] as const));
-    const push = (ref: ModelRef): void => {
-      const key = modelKey(ref);
-      if (seen.has(key)) return;
-      seen.add(key);
-      rows.push({ ref: { ...ref }, model: byKey.get(key) });
-    };
-    for (const ref of state.draft) push(ref);
-    for (const model of this.#models) push(refOf(model));
-    return rows;
-  }
-
-  #rowLabel(row: Row): string {
+  #rowLabel(model: ModelInfo): string {
     const state = this.#state;
-    const key = modelKey(row.ref);
-    const marks = [
-      state.default !== undefined && modelKey(state.default) === key ? "default" : undefined,
-      row.model === undefined ? "unavailable" : undefined,
-    ].filter((mark) => mark !== undefined);
+    const key = keyOf(model);
+    const preferred = state.default !== undefined && modelKey(state.default) === key;
     const member = state.draft.some((ref) => modelKey(ref) === key) ? "[x]" : "[ ]";
-    const label = row.model === undefined ? modelName(row.ref) : modelLabel(row.model);
-    return `${member} ${label}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}`;
+    return `${member} ${modelLabel(model)}${preferred ? " (default)" : ""}`;
   }
 
   protected refresh(): void {
@@ -227,6 +203,8 @@ export class ScopePicker extends TabPicker<ModelTarget> {
     this.setDetail(
       `${style.muted("default")} ${style.accent(detail)}  ${style.muted(`${state.draft.length} scoped${dirty}`)}`,
     );
-    this.#list.rebuild(this.#rowsFor(state));
+    const rank = new Map(state.draft.map((ref, index) => [modelKey(ref), index]));
+    const position = (model: ModelInfo) => rank.get(keyOf(model)) ?? rank.size;
+    this.#list.rebuild(this.#models.toSorted((a, b) => position(a) - position(b)));
   }
 }

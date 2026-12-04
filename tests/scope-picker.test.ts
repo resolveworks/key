@@ -1,10 +1,16 @@
 // The scope picker as behaviour: model tabs hold their own draft, keys stage only the shortlist,
-// save hands the host the exact order, and a default is never chosen or repaired here.
+// save hands the host the user’s edits, and a default is never chosen or repaired here.
 
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
-import type { ModelInfo, ModelSelection, ModelSelections } from "../src/models.ts";
+import type {
+  ModelInfo,
+  ModelSelection,
+  ModelSelections,
+  ModelTarget,
+  ScopeEdit,
+} from "../src/models.ts";
 import { ScopePicker } from "../src/scope-picker.ts";
 
 /** All the picker asks of the TUI: render requests that go nowhere. */
@@ -48,7 +54,7 @@ const selection = (scope: ModelRef[], defaultRef?: ModelRef): ModelSelection => 
 });
 
 const open = (selections: ModelSelections, available: readonly ModelInfo[] = catalog) => {
-  const onSave = vi.fn();
+  const onSave = vi.fn<(target: ModelTarget, edit: ScopeEdit) => void>();
   const onCancel = vi.fn();
   const picker = new ScopePicker(tui, available, selections, onSave, onCancel);
   return { picker, onSave, onCancel };
@@ -85,8 +91,8 @@ describe("ScopePicker", () => {
     expect(drawn(picker)).toContain("0 scoped · unsaved");
     picker.handleInput(CTRL_S);
     expect(onSave.mock.calls).toEqual([
-      ["root", [sonnet]],
-      ["subagent", []],
+      ["root", { add: [], remove: [pro], order: [sonnet] }],
+      ["subagent", { add: [], remove: [flash], order: [] }],
     ]);
   });
 
@@ -99,15 +105,15 @@ describe("ScopePicker", () => {
     expect(drawn(picker)).toContain("[main]");
     picker.handleInput(CTRL_S);
     expect(onSave.mock.calls).toEqual([
-      ["subagent", [sonnet]],
-      ["root", []],
+      ["subagent", { add: [], remove: [], order: [sonnet] }],
+      ["root", { add: [], remove: [], order: [] }],
     ]);
   });
 
   test("save saves only the shortlist, with no default required", () => {
     const { picker, onSave } = open({ root: selection([pro, flash]) });
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [pro, flash]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([pro, flash]);
   });
 
   test("an empty shortlist saves as itself when the default lives outside it", () => {
@@ -116,7 +122,7 @@ describe("ScopePicker", () => {
     expect(screen).toContain("default anthropic/sonnet");
     expect(screen).toContain("0 scoped");
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", []);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([]);
   });
 
   test("search narrows the full catalog and enter stages membership", () => {
@@ -128,7 +134,7 @@ describe("ScopePicker", () => {
     picker.handleInput(ENTER);
     expect(drawn(picker)).toContain("[x] sonnet [anthropic]");
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [pro, sonnet]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([pro, sonnet]);
   });
 
   test("plain d is searchable, not a default shortcut", () => {
@@ -144,47 +150,47 @@ describe("ScopePicker", () => {
     picker.handleInput(ENTER);
     picker.handleInput(ENTER);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [flash, pro]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([flash, pro]);
   });
 
   test("ctrl+p toggles every model of the highlighted provider", () => {
     const { picker, onSave } = open({ root: selection([pro], pro) });
     picker.handleInput(CTRL_P);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [pro, flash]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([pro, flash]);
     picker.handleInput(CTRL_P);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", []);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([]);
   });
 
   test("ctrl+a enables all without reordering, ctrl+x clears the shortlist", () => {
     const { picker, onSave } = open({ root: selection([sonnet], sonnet) });
     picker.handleInput(CTRL_A);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [sonnet, pro, flash]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([sonnet, pro, flash]);
     picker.handleInput(CTRL_X);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", []);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([]);
   });
 
-  test("alt+up/down reorders the highlighted enabled model and ignores disabled rows", () => {
+  test("alt+up/down reorders a shortlisted model and ignores rows outside the shortlist", () => {
     const { picker, onSave } = open({ root: selection([pro, flash, sonnet], pro) });
     picker.handleInput(ALT_DOWN);
     picker.handleInput(ALT_DOWN);
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [flash, sonnet, pro]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([flash, sonnet, pro]);
 
-    const disabled = open({ root: selection([pro], pro) });
-    disabled.picker.handleInput(DOWN);
-    disabled.picker.handleInput(ALT_DOWN);
-    disabled.picker.handleInput(CTRL_S);
-    expect(disabled.onSave).toHaveBeenLastCalledWith("root", [pro]);
+    const outside = open({ root: selection([pro], pro) });
+    outside.picker.handleInput(DOWN);
+    outside.picker.handleInput(ALT_DOWN);
+    outside.picker.handleInput(CTRL_S);
+    expect(outside.onSave.mock.lastCall?.[1].order).toEqual([pro]);
   });
 
   test("save hands over the exact ordered draft and stays open; escape cancels", () => {
     const { picker, onSave, onCancel } = open({ root: selection([flash, pro], pro) });
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [flash, pro]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([flash, pro]);
     expect(onCancel).not.toHaveBeenCalled();
     picker.handleInput(ESCAPE);
     expect(onCancel).toHaveBeenCalled();
@@ -208,7 +214,7 @@ describe("ScopePicker", () => {
     expect(screen).toContain("[ ] sonnet [anthropic] (default)");
     expect(screen).toContain("default anthropic/sonnet");
     picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [pro]);
+    expect(onSave.mock.lastCall?.[1].order).toEqual([pro]);
   });
 
   test("escape cancels with no matching models and with an empty catalog", () => {
@@ -222,17 +228,5 @@ describe("ScopePicker", () => {
     expect(drawn(empty.picker)).toContain("no models available");
     empty.picker.handleInput(ESCAPE);
     expect(empty.onCancel).toHaveBeenCalledTimes(1);
-  });
-
-  test("an unavailable scoped ref is shown and can be removed", () => {
-    const retired = { provider: "gone", modelId: "retired-model" };
-    const { picker, onSave } = open({ root: selection([pro, retired], pro) });
-    const screen = drawn(picker);
-    expect(screen).toContain("[x] gone/retired-model (unavailable)");
-    picker.handleInput(DOWN);
-    picker.handleInput(ENTER);
-    expect(drawn(picker)).not.toContain("retired-model");
-    picker.handleInput(CTRL_S);
-    expect(onSave).toHaveBeenLastCalledWith("root", [pro]);
   });
 });

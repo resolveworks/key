@@ -18,6 +18,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cycle, freshCwd, inheritCwd, keybinds, open, rows, stepList } from "../src/client.ts";
 import type { Summary } from "../src/host.ts";
 import {
+  applyScopeEdit,
+  availableModelKeys,
+  effectiveSelection,
+  effectiveSelections,
   type ModelInfo,
   type ModelSelections,
   type ModelTarget,
@@ -25,6 +29,7 @@ import {
   modelTarget,
   nextInScope,
   type Role,
+  type ScopeEdit,
 } from "../src/models.ts";
 import { style } from "../src/theme.ts";
 import type { ThinkingDefaults } from "../src/thinking.ts";
@@ -78,6 +83,8 @@ const catalog: readonly ModelInfo[] = [
   { provider: "deepseek", id: "chat", name: "Chat", contextWindow: 64_000, thinkingLevel: "high" },
   { provider: "deepseek", id: "plain", name: "Plain", contextWindow: 32_000, thinkingLevel: "off" },
 ];
+
+const catalogKeys = availableModelKeys(catalog);
 
 const stored = (scope: readonly ModelRef[], start?: ModelRef) => ({
   scope: scope.map((ref) => ({ ...ref })),
@@ -247,7 +254,7 @@ class Fixture {
     this.app.get("/api/models", async (c) => {
       if (this.modelDelay > 0) await sleep(this.modelDelay);
       return c.json({
-        selections: this.selections,
+        selections: effectiveSelections(this.selections, catalogKeys),
         models: catalog.map((model) => ({
           ...model,
           thinkingLevel: model.id === "plain" ? "off" : this.thinking.root,
@@ -344,7 +351,10 @@ class Fixture {
       const id = Number(c.req.param("id"));
       const body = await c.req.json<{ readonly direction: "forward" | "backward" }>();
       const conversation = this.conversation(id);
-      const scope = this.selections[modelTarget(conversation.role)]?.scope ?? [];
+      const { scope } = effectiveSelection(
+        this.selections[modelTarget(conversation.role)],
+        catalogKeys,
+      );
       conversation.model = { ...nextInScope(scope, conversation.model, body.direction) };
       conversation.thinkingLevel =
         conversation.model.modelId === "plain" ? "off" : this.thinking[conversation.role];
@@ -353,16 +363,11 @@ class Fixture {
     });
 
     this.app.post("/api/models/scope", async (c) => {
-      const body = await c.req.json<{
-        readonly target: ModelTarget;
-        readonly scope: readonly ModelRef[];
-      }>();
+      const { target, ...edit } = await c.req.json<{ readonly target: ModelTarget } & ScopeEdit>();
       if (this.settingsSaveDelay > 0) await sleep(this.settingsSaveDelay);
       if (this.rejectSettingsSave) return c.text("Error: save refused", 500);
-      this.selections[body.target] = {
-        ...this.selections[body.target],
-        scope: body.scope.map((ref) => ({ ...ref })),
-      };
+      const current = this.selections[target];
+      this.selections[target] = { ...current, scope: applyScopeEdit(current?.scope ?? [], edit) };
       return c.body(null, 202);
     });
 
@@ -1185,7 +1190,8 @@ describe("current model", () => {
   });
 
   test("Ctrl+P cycles the live shortlist without changing the current model or default", async () => {
-    const fixture = new Fixture({ selections: { root: stored([flash, chat], flash) } });
+    const retired = { provider: "retired", modelId: "gone" };
+    const fixture = new Fixture({ selections: { root: stored([flash, retired, chat], flash) } });
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {
@@ -1194,6 +1200,7 @@ describe("current model", () => {
       await press(terminal, "/scoped-models");
       await press(terminal, "\r");
       await until(() => screen().includes("[main]"), "the scope editor");
+      expect(screen()).not.toContain("retired/gone");
       await press(terminal, "\r"); // remove flash
       await press(terminal, "\x1b[B"); // plain
       await press(terminal, "\r");
@@ -1204,10 +1211,12 @@ describe("current model", () => {
       );
       expect(parsed(fixture.requestsTo("POST", "/api/models/scope")[0])).toEqual({
         target: "root",
-        scope: [chat, plain],
+        add: [plain],
+        remove: [flash],
+        order: [chat, plain],
       });
       expect(fixture.conversation().model).toEqual(flash);
-      expect(fixture.selections.root?.default).toEqual(flash);
+      expect(fixture.selections.root).toEqual({ scope: [retired, chat, plain], default: flash });
 
       await press(terminal, "\x1b");
       await until(() => screen().includes("empty transcript"), "the transcript again");
@@ -1357,33 +1366,15 @@ describe("current model", () => {
     }
   });
 
-  test("a fresh cycle refuses an unavailable next model without changing its pending choice", async () => {
+  test("a fresh composer cycles only the effective shortlist", async () => {
     const retired = { provider: "retired", modelId: "gone" };
     const fixture = new Fixture({ selections: { root: stored([flash, retired, chat]) } });
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {
-      // The unavailable model is in the shortlist but not next: entering at flash is fine.
       await press(terminal, "\x10");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 2, "the first cycle");
       await until(() => modelShown(screen(), "flash"), "the available first model");
-
-      // Stepping onto it fails, and the pending model stays where it was.
       await press(terminal, "\x10");
-      await until(() => fixture.requestsTo("GET", "/api/models").length === 3, "the refused cycle");
-      await until(
-        () => screen().includes("model retired/gone is not available"),
-        "the unavailable next model's refusal",
-      );
-      expect(modelShown(screen(), "flash")).toBe(true);
-      expect(modelShown(screen(), "chat")).toBe(false);
-
-      // The unavailable entry stays inert: stepping the other way reaches the next available model.
-      await press(terminal, "\x1b[112;6u");
-      await until(
-        () => fixture.requestsTo("GET", "/api/models").length === 4,
-        "the available step",
-      );
       await until(() => modelShown(screen(), "chat"), "the available neighbour");
     } finally {
       session.close();
@@ -1645,8 +1636,8 @@ describe("model settings", () => {
       );
 
       expect(fixture.requestsTo("POST", "/api/models/scope").map(body)).toEqual([
-        { target: "root", scope: [chat] },
-        { target: "subagent", scope: [flash, chat, plain] },
+        { target: "root", add: [chat], remove: [], order: [chat] },
+        { target: "subagent", add: [flash, chat, plain], remove: [], order: [flash, chat, plain] },
       ]);
       expect(fixture.selections).toEqual({
         root: { scope: [chat] },
