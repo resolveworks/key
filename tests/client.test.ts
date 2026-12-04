@@ -127,6 +127,7 @@ class Fixture {
   modelDelay = 0;
   completion?: AutocompleteSuggestions;
   runError?: string;
+  queuedMessages: string[] = [];
   conversationSaveDelay = 0;
   settingsSaveDelay = 0;
   rejectConversationSave = false;
@@ -408,6 +409,9 @@ class Fixture {
       return c.body(null, 202);
     });
 
+    this.app.post("/api/conversations/:id/dequeue", (c) =>
+      c.json({ messages: this.queuedMessages.splice(0) }),
+    );
     this.app.post("/api/complete", (c) => c.json(this.completion ?? null));
   }
 }
@@ -850,6 +854,74 @@ describe("transcript streaming", () => {
       expect(screen).not.toContain("stream-branch");
       expect(screen).toContain("2.0%/64k");
     }
+  });
+
+  test("queued messages stay above the draft until placed or withdrawn", async () => {
+    const [first] = connections;
+    const frame = fixture.snapshot();
+    frame.view.entries = [userEntry(10, "Original question")];
+    frame.view.docs["pi.inbox"] = { items: [] };
+    await send(first, "snapshot", frame);
+    await until(() => client.screen().includes("Original question"), "the transcript");
+    await press(client.terminal, "unsent draft");
+
+    const steer = "Use pnpm\nnot npm";
+    frame.view.docs["pi.inbox"].items = [
+      { id: 2, mode: "steer", content: steer },
+      { id: 3, mode: "write", entry: { kind: "pi.reset", head: "self" } },
+      { id: 4, mode: "followUp", content: [{ type: "text", text: "Run the tests" }] },
+    ];
+    const { items } = frame.view.docs["pi.inbox"];
+    await send(first, "delta", { ops: [["p", ["docs", "pi.inbox", "items"], 0, 0, items]] });
+    await until(() => client.screen().includes("Follow-up: Run the tests"), "the queue");
+    expect(client.screen()).toMatch(
+      /Original question[\s\S]*Steering: Use pnpm *\n +Follow-up: Run the tests[\s\S]*unsent draft/,
+    );
+    expect(client.screen()).not.toContain("not npm");
+
+    await first.close();
+    await until(() => connections.length === 2, "the reconnect");
+    const [, second] = connections;
+    frame.stats.branch = "reconnected";
+    await send(second, "snapshot", frame);
+    await until(() => client.screen().includes("reconnected"), "the reconnect snapshot");
+    expect(client.screen().match(/Steering: Use pnpm/g)).toHaveLength(1);
+
+    await send(second, "delta", {
+      ops: [
+        ["p", ["docs", "pi.inbox", "items"], 0, items.length, []],
+        ["p", ["entries"], 1, 0, [userEntry(11, steer)]],
+      ],
+    });
+    await until(() => client.screen().includes("not npm"), "the placed message");
+    expect(client.screen().match(/Use pnpm/g)).toHaveLength(1);
+    expect(client.screen()).not.toMatch(/Steering:|Follow-up:|Run the tests/);
+    expect(client.screen()).toContain("unsent draft");
+  });
+
+  test("Alt+Up restores queued messages above the existing draft", async () => {
+    const [stream] = connections;
+    const frame = fixture.snapshot();
+    const first = "Use pnpm\nnot npm";
+    const second = "Run the tests";
+    fixture.queuedMessages = [first, second];
+    frame.view.docs["pi.inbox"] = {
+      items: fixture.queuedMessages.map((content, id) => ({ id: id + 1, mode: "steer", content })),
+    };
+    await send(stream, "snapshot", frame);
+    await until(() => client.screen().includes("Alt+↑"), "the queue hint");
+    await press(client.terminal, "unsent draft");
+    await press(client.terminal, "\x1b[1;3A");
+    await until(() => client.screen().includes("not npm"), "the restored text");
+    expect(fixture.requestsTo("POST", "/api/conversations/1/dequeue")).toHaveLength(1);
+    expect(fixture.requestsTo("POST", "/api/conversations/1/messages")).toEqual([]);
+
+    await press(client.terminal, "\r");
+    const messages = () => fixture.requestsTo("POST", "/api/conversations/1/messages");
+    await until(() => messages().length === 1, "the restored draft being sent");
+    expect(JSON.parse(messages()[0].body)).toEqual({
+      prompt: `${first}\n\n${second}\n\nunsent draft`,
+    });
   });
 
   test("a reconnect snapshot keeps known history and pages the gap before queued deltas", async () => {

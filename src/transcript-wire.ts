@@ -8,6 +8,7 @@ import {
   map,
   num,
   obj,
+  oneOf,
   opt,
   type Schema,
   type Static,
@@ -26,6 +27,7 @@ const ToolCall = obj(
 );
 const AssistantContent = arr(union([Text, Thinking, ToolCall]));
 const MediaContent = arr(union([Text, Image]));
+const UserContent = union([str(), MediaContent]);
 
 const Spend = {
   input: num(),
@@ -43,7 +45,7 @@ const Usage = obj(
 );
 
 const Message = union([
-  obj({ role: lit("user"), content: union([str(), MediaContent]) }, open),
+  obj({ role: lit("user"), content: UserContent }, open),
   obj(
     {
       role: lit("assistant"),
@@ -108,10 +110,15 @@ const Live = obj(
   },
   open,
 );
+const InboxItem = union([
+  obj({ id: int(), mode: oneOf(["steer", "followUp"]), content: UserContent }, open),
+  obj({ id: int(), mode: lit("write"), entry: obj({}, open) }, open),
+]);
 const Docs = obj(
   {
     "pi.agent": opt(Agent),
     "pi.live": opt(Live),
+    "pi.inbox": opt(obj({ items: arr(InboxItem) }, open)),
     "pi.usage": opt(obj({ models: map(Usage), tools: map(Usage) }, open)),
   },
   open,

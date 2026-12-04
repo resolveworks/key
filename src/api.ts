@@ -88,6 +88,7 @@ const index = `key host
   POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: message a conversation
+  POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
   GET  /api/models                     the available catalog and Main/Subagent model selections
@@ -205,6 +206,9 @@ export function api(host: Host) {
           await host.continue(Number(c.req.param("id")), prompt);
           return c.body(null, 202);
         },
+      )
+      .post("/api/conversations/:id/dequeue", async (c) =>
+        c.json({ messages: await host.dequeue(Number(c.req.param("id"))) }),
       )
       .post("/api/conversations/:id/abort", async (c) => {
         await host.interrupt(Number(c.req.param("id")));

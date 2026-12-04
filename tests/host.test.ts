@@ -1335,6 +1335,77 @@ describe("host", () => {
     await transcript.close();
   });
 
+  test("a steer streams in the inbox before it enters the transcript", async () => {
+    const reply = held("first answer");
+    faux.setResponses([reply.step, turn("second answer")]);
+    const id = await runId("start working");
+    await reply.asked;
+    const transcript = await openTranscript(id);
+    try {
+      const prompt = "Use pnpm, not npm";
+      const hasSteer = (view: TranscriptSnapshot["view"]) =>
+        view.entries.some((entry) =>
+          entry.model?.some((message) => message.role === "user" && message.content === prompt),
+        );
+      const response = await app.request(`/api/conversations/${id}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      expect(response.status).toBe(202);
+      const queued = await transcript.until(({ view }) => !!view.docs["pi.inbox"]?.items.length);
+      expect(queued.view.docs["pi.inbox"]?.items).toMatchObject([
+        { mode: "steer", content: prompt },
+      ]);
+      expect(hasSteer(queued.view)).toBe(false);
+
+      reply.release();
+      const placed = await transcript.until(({ view }) => hasSteer(view));
+      expect(placed.view.docs["pi.inbox"]?.items).toEqual([]);
+    } finally {
+      reply.release();
+      await transcript.close();
+    }
+  });
+
+  test("dequeue returns queued messages in order without interrupting the run", async () => {
+    const reply = held("original answer");
+    faux.setResponses([reply.step]);
+    const id = await runId("start working");
+    await reply.asked;
+    const transcript = await openTranscript(id);
+    try {
+      const messages = ["Use pnpm, not npm", "Run the tests"];
+      for (const prompt of messages) {
+        const submitted = await app.request(`/api/conversations/${id}/messages`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ prompt }),
+        });
+        expect(submitted.status).toBe(202);
+      }
+      await transcript.until(({ view }) => view.docs["pi.inbox"]?.items.length === 2);
+
+      const restored = await app.request(`/api/conversations/${id}/dequeue`, { method: "POST" });
+      expect(restored.status).toBe(200);
+      expect(await restored.json()).toEqual({ messages });
+      await transcript.until(({ view }) => view.docs["pi.inbox"]?.items.length === 0);
+
+      reply.release();
+      const { view } = await transcript.until(({ view }) =>
+        view.entries.some((entry) => entry.kind === "pi.assistant"),
+      );
+      expect(view.entries.at(-1)?.model?.[0]).toMatchObject({
+        role: "assistant",
+        content: [{ text: "original answer" }],
+      });
+      expect(view.entries.filter((entry) => entry.kind === "pi.user")).toHaveLength(1);
+    } finally {
+      reply.release();
+      await transcript.close();
+    }
+  });
+
   test("captures transcript-v1 fixtures from the host", async () => {
     const { host: fixture, create, frames, observe, commit } = await transcriptHost(faux);
     try {

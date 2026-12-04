@@ -5,12 +5,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AuthType } from "@earendil-works/pi-ai";
+import { type AuthType, contentText } from "@earendil-works/pi-ai";
 import {
   ConversationTranscript,
   type ConversationView,
   type Cursor,
   type EntryRecord,
+  type InboxState,
   type ModelRef,
   type Page,
   type TranscriptView,
@@ -29,6 +30,7 @@ import {
   Spacer,
   setKeybindings,
   Text,
+  TruncatedText,
   type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
@@ -138,7 +140,7 @@ export async function open(
   let defaultConfiguration: ModelConfiguration | undefined;
   /** A failed action, shown once until the next state replaces it. */
   let notice: string | undefined;
-  let starting = false;
+  let transferringDraft = false;
   let loginWatch: (() => void) | undefined;
 
   const fail = (error: unknown): void => {
@@ -200,6 +202,15 @@ export async function open(
 
   const showPrompt = (): void => {
     dock.clear();
+    const inbox = view?.docs["pi.inbox"] as InboxState | undefined;
+    const queued = inbox?.items.filter((item) => item.mode !== "write") ?? [];
+    for (const item of queued) {
+      const label = item.mode === "steer" ? "Steering" : "Follow-up";
+      dock.addChild(new TruncatedText(style.dim(`${label}: ${contentText(item.content)}`), 1));
+    }
+    if (queued.length > 0) {
+      dock.addChild(new TruncatedText(style.dim("↳ Alt+↑ to edit queued messages"), 1));
+    }
     dock.addChild(prompt);
     tui.setFocus(prompt);
   };
@@ -658,8 +669,8 @@ export async function open(
     if (value === "") return;
     // The editor clears on submit, before the host has accepted the draft.
     prompt.setText(text);
-    if (starting) return;
-    starting = true;
+    if (transferringDraft) return;
+    transferringDraft = true;
     try {
       let opened: number | undefined;
       if (from.kind === "transcript") {
@@ -692,7 +703,7 @@ export async function open(
     } catch (error) {
       fail(error);
     } finally {
-      starting = false;
+      transferringDraft = false;
     }
   };
 
@@ -717,6 +728,29 @@ export async function open(
       swap({ kind: "transcript", id: conversation });
     } catch (error) {
       fail(error);
+    }
+  };
+
+  const dequeue = async (id: number): Promise<void> => {
+    if (transferringDraft) return;
+    transferringDraft = true;
+    try {
+      const response = await call(() =>
+        client.api.conversations[":id"].dequeue.$post({ param: { id: String(id) } }),
+      );
+      const { messages } = await response.json();
+      if (messages.length === 0) return;
+      const here = nameOf(place()) === id;
+      const draft = here ? prompt.getExpandedText() : drafts.get(id);
+      if (draft) messages.push(draft);
+      const text = messages.join("\n\n");
+      if (here) prompt.setText(text);
+      else drafts.set(id, text);
+      render();
+    } catch (error) {
+      fail(error);
+    } finally {
+      transferringDraft = false;
     }
   };
 
@@ -873,6 +907,13 @@ export async function open(
     if (matchesKey(data, "ctrl+d") && prompt.getText() === "") {
       quit();
       return { consume: true };
+    }
+    if (matchesKey(data, "alt+up")) {
+      const id = openConversation();
+      if (id !== undefined) {
+        void dequeue(id);
+        return { consume: true };
+      }
     }
     // Esc interrupts the open conversation's run, as pi's esc esc does. Only on an empty prompt:
     // with a draft, autocomplete may hold the Esc, and the fall-through keeps it the editor's.

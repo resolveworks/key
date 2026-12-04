@@ -27,6 +27,7 @@ import {
   type EntryRecord,
   type Extension,
   Harness,
+  InboxDoc,
   type JsonObject,
   LiveDoc,
   type ModelRef,
@@ -546,6 +547,20 @@ export class Host {
   async continue(conversationId: number, prompt: string): Promise<void> {
     const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.submit({ type: "input", content: prompt, whenBusy: "steer" }, context);
+  }
+
+  /** Take queued messages back without interrupting the run. */
+  async dequeue(conversationId: number): Promise<string[]> {
+    const { id } = await this.#conversation(conversationId as ConversationId);
+    const inbox = await this.#harness.snapshot(InboxDoc, id, context);
+    const messages: string[] = [];
+    for (const item of inbox?.items ?? []) {
+      if (item.mode === "write") continue;
+      if ((await this.#harness.abortSubmission(item.id, context, id)) === "aborted") {
+        messages.push(contentText(item.content));
+      }
+    }
+    return messages;
   }
 
   /** Interrupt current work, including the foreground children its tool calls own. */
