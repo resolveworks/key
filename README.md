@@ -19,7 +19,10 @@ use the same [host API](src/api.ts). Scripts can use it too, to start work or
 watch its progress.
 
 Each conversation runs in a bubblewrap sandbox. The host configuration controls
-which extra paths are mounted for agents to use.
+which extra paths are mounted for agents to use. On Linux, Key hides the host's
+`/etc/ssh/ssh_config.d` inside the sandbox: OpenSSH rejects root-owned drop-ins
+when host root is unmapped. Put any SSH settings agents need in your user SSH
+config and mount it through `sandbox.json`.
 
 The main agent can work directly or hand off a bounded task. A worker commits
 changes on its own branch in a Git worktree; a researcher investigates the

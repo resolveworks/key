@@ -1,5 +1,5 @@
 // The bwrap argv we build; enforcing it is bwrap's job.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -19,6 +19,11 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   execFileSync: (await import("./git.ts")).fakeExecFileSync,
 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, existsSync: vi.fn(fs.existsSync) };
+});
 
 const context = BACKGROUND_CONTEXT;
 const daemon = "/daemon";
@@ -88,6 +93,24 @@ function binds(command: readonly string[]): string[] {
 }
 
 describe("sandboxCommand", () => {
+  test.each([true, false])("masks system SSH drop-ins when present (%s)", (present) => {
+    vi.mocked(existsSync).mockReturnValueOnce(present);
+    const command = sandboxCommand(
+      temp("key-sandbox-ssh-"),
+      daemon,
+      { mount: [] },
+      temp("key-sandbox-tmp-"),
+      false,
+    );
+    const path = "/etc/ssh/ssh_config.d";
+    if (present) {
+      const root = indexOf(command, "--ro-bind", "/", "/");
+      expect(indexOf(command, "--tmpfs", path, "--remount-ro", path)).toBeGreaterThan(root);
+    } else {
+      expect(command).not.toContain(path);
+    }
+  });
+
   test("binds the declared mounts in order around a private home", () => {
     const config = loaded();
     const cwd = temp("key-sandbox-order-");

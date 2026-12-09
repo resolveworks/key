@@ -1,7 +1,7 @@
 // One conversation's bubblewrap sandbox: a private home, the mounts the host declares, and the
 // environment inherited as it is.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -15,6 +15,7 @@ import { RECALL_MOUNTS } from "./recall.ts";
 const home = homedir();
 // Where pnpm keeps its store operation locks, and where the session sockets live.
 const runtimeDirectory = join("/run/user", String(userInfo().uid));
+const sshDropIns = "/etc/ssh/ssh_config.d";
 
 export type SandboxManifest = {
   readonly mount: readonly { readonly path: string; readonly readonly?: boolean }[];
@@ -76,6 +77,8 @@ export function sandboxCommand(
     "--ro-bind",
     "/",
     "/",
+    // OpenSSH rejects included config owned by an unmapped UID, including host root.
+    ...(existsSync(sshDropIns) ? ["--tmpfs", sshDropIns, "--remount-ro", sshDropIns] : []),
     "--proc",
     "/proc",
     "--dev",
