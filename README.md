@@ -31,11 +31,19 @@ model request without changing any host defaults.
 The conversation summary stream (`GET /api/conversations`) reports `streaming`
 for running work and `attention` for top-level results awaiting acknowledgment.
 A bodyless `POST /api/conversations/:id/ack` acknowledges results through that
-point without starting a run. `POST /api/conversations/:id/abort` stops the
-current run and automatically records an acknowledgment, clearing any earlier
-result still awaiting one. Answers and unexpected failures in top-level runs
-require acknowledgment. Opening or replying to a conversation does not
-acknowledge it.
+point. `POST /api/conversations/:id/abort` only stops the current run. An aborted
+run does not create attention, and any earlier result still awaits explicit
+acknowledgment. Answers and unexpected failures in top-level runs require
+acknowledgment. Opening or replying to a conversation does not acknowledge it.
+
+Put proposal instructions in `.key/propose.md` in the exact working
+directory of a conversation to opt in. When an explicit `/ack` clears a
+top-level result and no work or unacknowledged results remain in that
+directory, the host starts a new top-level conversation to propose work,
+using that file and the acknowledged result as context. Abort does not
+trigger a proposal, and a blocked acknowledgment is not retried. Proposals
+are ordinary conversations: acknowledging one can start another, unless
+work you've started or another unacknowledged result blocks it.
 
 For an existing conversation, send `{model: {provider, modelId}, level}` to
 `POST /api/conversations/:id/thinking`. The host rejects unsupported levels
@@ -90,8 +98,9 @@ reconnect, use `/list` to reopen the conversation.
 Use Ctrl+Y and Ctrl+O to cycle forward and backward through conversations
 awaiting acknowledgment, in list order. Running work alone doesn't put a
 conversation in the ring. A running conversation shows `●`; a finished result
-waiting for acknowledgment shows `!`. Use `/ack` in an open conversation to
-acknowledge it without leaving the transcript.
+waiting for acknowledgment shows `!`. Press Esc at an empty prompt to stop a
+running conversation without clearing `!`. Use `/ack` in an open conversation
+to acknowledge the result without leaving the transcript.
 
 Use `/new` from a transcript to return to the composer. The client keeps its
 unsent draft in memory while you switch views, but not across restarts.

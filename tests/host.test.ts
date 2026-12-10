@@ -818,25 +818,26 @@ describe("host", () => {
     expect(await unknown.text()).toBe("Error: no conversation #999999");
   });
 
-  test("aborting a run records an acknowledgment even with no previous result", async () => {
+  test("aborting a first run creates neither attention nor an acknowledgment", async () => {
     const hung = unanswered();
     faux.setResponses([hung.step]);
-
-    const list = await openList();
-    await run("say hello");
-    const [running] = await list.until((frame: readonly Summary[]) => frame.length > 0);
+    const id = await runId("say hello");
     await hung.reached;
-    expect(running).toMatchObject({ streaming: true, attention: false });
+    const list = await openList();
+    const [running] = await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && item.streaming),
+    );
+    expect(running.attention).toBe(false);
 
-    await app.request(`/api/conversations/${running.id}/abort`, { method: "POST" });
+    const response = await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
+    expect(response.status).toBe(202);
     const [aborted] = await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === running.id && !item.streaming),
+      frame.some((item) => item.id === id && !item.streaming),
     );
     await list.close();
     expect(aborted.attention).toBe(false);
-    const { items } = await host.entries(running.id, { order: "descending" }, 1);
-    expect(items[0]).toMatchObject({ kind: "key.ack" });
-    expect(items[0]?.model).toBeUndefined();
+    const { items } = await host.entries(id, { order: "descending" }, 10);
+    expect(items.map(({ kind }) => kind)).not.toContain("key.ack");
   });
 
   test("delegation descriptions stay fixed through follow-ups", async () => {
@@ -1206,30 +1207,80 @@ describe("host", () => {
     await list.close();
   });
 
-  test("acknowledgment appends a bookkeeping entry without asking the model or starting work", async () => {
+  test("acknowledgment only opts in from the exact stored cwd, not its parent", async () => {
+    optIn(cwd);
+    cwd = join(cwd, "nested");
+    mkdirSync(cwd);
     const id = await startRun("say hello");
     await settled(host, id);
-    const transcript = await openTranscript(id);
-    const before = (await transcript.until(({ view }) => view.conversation.id === id)).view.entries;
-    const calls = faux.state.callCount;
-    const list = await openList();
-
-    const response = await ack(id);
-    expect(response.status).toBe(202);
-    expect(await response.text()).toBe("");
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.attention && !item.streaming),
-    );
-    const { view } = await transcript.until(({ view }) => view.entries.at(-1)?.kind === "key.ack");
-    expect(view.entries.slice(0, -1)).toEqual(before);
-    expect(view.entries.at(-1)?.model).toBeUndefined();
-    expect(faux.state.callCount).toBe(calls);
-    expect((await ack(999999)).status).toBe(500);
-    await transcript.close();
-    await list.close();
+    expect((await ack(id)).status).toBe(202);
+    expect(host.summaries).toMatchObject([{ id, attention: false, streaming: false }]);
+    const { items } = await host.entries(id, { order: "descending" }, 1);
+    expect(items[0].kind).toBe("key.ack");
+    expect(items[0].model).toBeUndefined();
   });
 
-  test("replying leaves an earlier result unacknowledged, but aborting clears it", async () => {
+  test("only the last acknowledgment in a directory starts a proposal, which is acknowledged like any root", async () => {
+    const instructions = "Review recently shipped changes.\nSuggest one bounded follow-up.";
+    optIn(cwd, instructions);
+    const first = await startRun("first work");
+    await settled(host, first);
+    const last = await startRun("last work");
+    await settled(host, last);
+    const answer = (await host.entries(last, { order: "descending" }, 1)).items[0];
+
+    const busy = unanswered();
+    const otherCwd = mkdtempSync(join(tmpdir(), "key-other-"));
+    faux.setResponses([busy.step]);
+    const { conversation: other } = await host.createConversation({
+      cwd: otherCwd,
+      prompt: "elsewhere",
+    });
+    await busy.reached;
+
+    faux.setResponses([turn("The first suggestion")]);
+    expect((await ack(first)).status).toBe(202);
+    expect(host.summaries).toHaveLength(3);
+    const responses = await Promise.all([ack(last), ack(last)]);
+    expect(responses.map(({ status }) => status)).toEqual([202, 202]);
+    expect(host.summaries).toHaveLength(4);
+    const proposal = host.summaries[0];
+    expect(proposal).toMatchObject({ cwd, role: "root", depth: 0 });
+    await settled(host, proposal.id);
+    const { items } = await host.entries(proposal.id, { order: "ascending" }, 10);
+    const prompt = items.find(({ kind }) => kind === "pi.user")?.model?.[0];
+    expect(prompt).toMatchObject({
+      role: "user",
+      content: expect.stringContaining(`conversation #${last}, answer entry #${answer.id}`),
+    });
+    expect(prompt).toMatchObject({ content: expect.stringContaining(instructions) });
+    expect(prompt).toMatchObject({ content: expect.stringContaining("do not implement") });
+    expect(host.summaries.find(({ id }) => id === other)?.streaming).toBe(true);
+
+    faux.setResponses([turn("Another suggestion")]);
+    expect((await ack(proposal.id)).status).toBe(202);
+    expect(host.summaries).toHaveLength(5);
+    await settled(host, host.summaries[0].id);
+  });
+
+  test("work in the directory blocks a proposal; going idle does not retry the ack", async () => {
+    optIn(cwd);
+    const source = await startRun("finished");
+    await settled(host, source);
+    const busy = unanswered();
+    faux.setResponses([busy.step]);
+    const other = await runId("still working");
+    await busy.reached;
+    expect((await ack(source)).status).toBe(202);
+    expect(host.summaries).toHaveLength(2);
+    const stopped = await app.request(`/api/conversations/${other}/abort`, { method: "POST" });
+    expect(stopped.status).toBe(202);
+    expect((await ack(source)).status).toBe(202);
+    expect(host.summaries).toHaveLength(2);
+  });
+
+  test("aborting a reply preserves the earlier result; only /ack clears it and starts a proposal", async () => {
+    optIn(cwd);
     const id = await startRun("say hello");
     await settled(host, id);
     const next = unanswered();
@@ -1242,10 +1293,21 @@ describe("host", () => {
     );
     const response = await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
     expect(response.status).toBe(202);
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming && !item.attention),
+    const stopped = await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && !item.streaming),
     );
     await list.close();
+    expect(stopped).toMatchObject([{ id, attention: true }]);
+    const { items } = await host.entries(id, { order: "descending" }, 10);
+    expect(items.map(({ kind }) => kind)).not.toContain("key.ack");
+
+    faux.setResponses([turn("The suggestion")]);
+    expect((await ack(id)).status).toBe(202);
+    expect(host.summaries).toMatchObject([
+      { cwd, role: "root" },
+      { id, attention: false },
+    ]);
+    await settled(host, host.summaries[0].id);
   });
 
   test("acknowledging during a run clears the old result, not the result that lands later", async () => {
@@ -1694,6 +1756,11 @@ describe("host", () => {
       if (i > 200) throw new Error("the conversation never stopped for attention");
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+  }
+
+  function optIn(directory: string, instructions = "Suggest a follow-up.") {
+    mkdirSync(join(directory, ".key"), { recursive: true });
+    writeFileSync(join(directory, ".key/propose.md"), instructions);
   }
 
   function ack(id: number) {

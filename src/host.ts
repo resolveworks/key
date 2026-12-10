@@ -1,5 +1,6 @@
 // The host: one process owns the Session on SQLite and serves the transcripts over HTTP+SSE.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -23,6 +24,8 @@ import {
   configure,
   createRegistry,
   defineEntry,
+  defineExtension,
+  defineTask,
   type EntryId,
   type EntryQuery,
   type EntryRecord,
@@ -35,6 +38,7 @@ import {
   type Page,
   type SessionDocToken,
   type Storage,
+  type SubmissionRecord,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -74,6 +78,7 @@ import {
 } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
 import {
+  createRoot,
   delegationOf,
   keySystem,
   RESEARCHER_INSTRUCTIONS,
@@ -90,6 +95,25 @@ const SCAN_PAGE_SIZE = 256;
 
 // A pending input at the marker can settle after it, even when the outcome appends no entry.
 const AckEntry = defineEntry<boolean>("key.ack");
+
+// Durable admits input to an existing conversation, not one created in that same commit.
+const OpeningPrompt = defineTask<string, { phase: "admit" }, null>({
+  name: "key.opening-prompt",
+  version: 1,
+  initial: () => ({ phase: "admit" }),
+  phases: {
+    async admit(task, runtime, context) {
+      const root = await runtime.conversation(runtime.conversationId, context);
+      if (root === undefined) throw new Error(`no conversation #${runtime.conversationId}`);
+      await runtime.commit(async (tx) => {
+        await root.admit(tx, { type: "input", content: task.input });
+        return { status: "terminal", outcome: { status: "completed", result: null } };
+      }, context);
+    },
+  },
+  abort: (_task, runtime, context) =>
+    runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
 
 /** What the host runs on, resolved before the host is constructed. */
 export type HostOptions = {
@@ -381,6 +405,7 @@ export class Host {
   async open(): Promise<void> {
     const registry = createRegistry();
     for (const extension of this.#options.extensions) registry.install(extension);
+    registry.install(defineExtension({ name: "key-host", tasks: [OpeningPrompt] }));
     this.#harness = await Harness.open(
       this.#options.storage,
       {
@@ -525,20 +550,67 @@ export class Host {
     return messages;
   }
 
-  /** Interrupt current work, including foreground children, then acknowledge the transcript. */
+  /** Interrupt current work, including foreground children. */
   async interrupt(conversationId: number): Promise<void> {
     const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.abort(context);
-    await this.acknowledge(conversationId);
   }
 
   async acknowledge(conversationId: number): Promise<void> {
-    const { id } = await this.#conversation(conversationId as ConversationId);
+    const id = conversationId as ConversationId;
     await this.#harness.commit(async (tx) => {
+      const source = await tx.conversation(id);
+      if (source === undefined) throw new Error(`no conversation #${id}`);
       const { run } = await tx.doc(LiveDoc, id);
+      // Check peers before the ack write; the source's outstanding result is the one we're clearing.
+      if (source.owner === undefined && run === undefined) await this.#propose(tx, id);
       await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
     }, context);
     await this.#publish();
+  }
+
+  async #propose(tx: Tx, source: ConversationId): Promise<void> {
+    const { cwd } = await tx.doc(AgentDoc, source);
+    if (cwd === undefined) return;
+    const result = await outstandingResult(tx, this.#options.storage, source);
+    if (result === undefined) return;
+
+    const file = join(cwd, ".key/propose.md");
+    const instructions = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (instructions === undefined) return;
+
+    // Include work that has no model run yet, such as a root waiting for its opening prompt.
+    for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
+      for await (const task of scan((cursor) => tx.scanTasks({ status }, SCAN_PAGE_SIZE, cursor))) {
+        if ((await tx.doc(AgentDoc, task.conversationId)).cwd === cwd) return;
+      }
+    }
+    for await (const { id, owner } of scan((cursor) =>
+      tx.scanConversations({}, SCAN_PAGE_SIZE, cursor),
+    )) {
+      if (owner !== undefined || id === source) continue;
+      if ((await tx.doc(AgentDoc, id)).cwd !== cwd) continue;
+      if ((await outstandingResult(tx, this.#options.storage, id)) !== undefined) return;
+    }
+
+    const reference =
+      result.answer === undefined
+        ? `input entry #${result.entry} (ended without an answer: ${result.reason})`
+        : `answer entry #${result.answer}`;
+    const prompt = [
+      `Propose next work after conversation #${source}`,
+      `Use recall to inspect the acknowledged result in conversation #${source}, ${reference}.`,
+      "Propose work for the user to review; do not implement it or start implementation.",
+      "Instructions from .key/propose.md:",
+      instructions,
+    ].join("\n\n");
+    const root = await createRoot(tx, this.#options.models, await this.#catalog(), { cwd });
+    await tx.createTask(OpeningPrompt, prompt, {
+      ownership: { kind: "conversation" },
+      conversationId: root.conversation,
+    });
   }
 
   /** Recompute the transcript list, then push it to every attached client. */
@@ -575,7 +647,9 @@ export class Host {
           title: title ?? (await opening(tx, id)),
           cwd: (await tx.doc(AgentDoc, id)).cwd,
           streaming: live.run !== undefined,
-          attention: role === "root" && (await awaitingAck(tx, this.#options.storage, id)),
+          attention:
+            role === "root" &&
+            (await outstandingResult(tx, this.#options.storage, id)) !== undefined,
         });
       }
       return forest(detail);
@@ -629,12 +703,14 @@ async function opening(tx: Tx, id: ConversationId): Promise<string> {
   return "";
 }
 
-async function awaitingAck(tx: Tx, storage: Storage, id: ConversationId): Promise<boolean> {
+const needsAck = (input: SubmissionRecord): boolean =>
+  input.status === "done" || (input.status === "unanswered" && input.reason !== "aborted");
+
+async function outstandingResult(tx: Tx, storage: Storage, id: ConversationId) {
   const ack = await newestAck(tx, id);
-  let atAck: { entry: EntryId; needsAck: boolean } | undefined;
-  // Read after LiveDoc in the same commit, so preceding settlements for this conversation
-  // are stored before the scan. Use input settlements, not generation tasks: a tool round
-  // can finish a generation without finishing the run.
+  let atAck: SubmissionRecord | undefined;
+  // Call after reading LiveDoc or scanning conversations on the commit line, so preceding
+  // settlements are stored. A generation task can finish without finishing the run.
   for await (const input of scan((cursor) =>
     storage.scanSubmissions(
       { conversationId: id, order: "descending" },
@@ -644,16 +720,14 @@ async function awaitingAck(tx: Tx, storage: Storage, id: ConversationId): Promis
     ),
   )) {
     if (input.type !== "input" || input.entry === undefined) continue;
-    const needsAck =
-      input.status === "done" || (input.status === "unanswered" && input.reason !== "aborted");
     if (ack === undefined || input.entry > ack.id) {
-      if (needsAck) return true;
-    } else if (ack.data && (atAck === undefined || input.entry > atAck.entry)) {
+      if (needsAck(input)) return input;
+    } else if (ack.data && (atAck?.entry === undefined || input.entry > atAck.entry)) {
       // The newest placed input at the marker was still pending when it was written.
-      atAck = { entry: input.entry, needsAck };
+      atAck = input;
     }
   }
-  return atAck?.needsAck ?? false;
+  if (atAck !== undefined && needsAck(atAck)) return atAck;
 }
 
 async function newestAck(tx: Tx, id: ConversationId) {

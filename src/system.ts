@@ -88,10 +88,31 @@ const StartedRootDoc = defineDoc<{ started?: StartedRoot }>({
   checkpointWhen: () => true,
 });
 
+/** Create an independent root with Key's current defaults inside the caller's commit. */
+export async function createRoot(
+  tx: Tx,
+  models: Models,
+  catalog: ReadonlySet<string>,
+  { cwd: path, model: requested, thinkingLevel }: Omit<RootInput, "prompt">,
+): Promise<StartedRoot> {
+  if (thinkingLevel !== undefined && requested === undefined)
+    throw new Error("thinkingLevel requires a model");
+  const cwd = hostPath(path);
+  if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
+  if (requested !== undefined) requireAvailable(models, catalog, requested);
+  const model =
+    requested ??
+    modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
+  const configuration = await modelConfiguration(tx, models, model, "root", thinkingLevel);
+  const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+  await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
+  return { conversation: id, ...configuration };
+}
+
 export async function startRoot(
   host: Pick<ToolExecutionApi, "snapshot" | "commit" | "conversation">,
   models: Models,
-  { cwd: path, prompt, model: requested, thinkingLevel }: RootInput,
+  input: RootInput,
   context: Context,
   taskId?: TaskId,
 ): Promise<StartedRoot> {
@@ -100,22 +121,11 @@ export async function startRoot(
       ? undefined
       : (await host.snapshot(StartedRootDoc, taskId, context))?.started;
   if (started === undefined) {
-    if (thinkingLevel !== undefined && requested === undefined)
-      throw new Error("thinkingLevel requires a model");
-    const cwd = hostPath(path);
-    if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
     const catalog = availableModelKeys(
       await models.getAvailable(undefined, { signal: context.abortSignal }),
     );
-    if (requested !== undefined) requireAvailable(models, catalog, requested);
     started = await host.commit(async (tx) => {
-      const model =
-        requested ??
-        modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
-      const configuration = await modelConfiguration(tx, models, model, "root", thinkingLevel);
-      const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
-      const created = { conversation: id, ...configuration };
+      const created = await createRoot(tx, models, catalog, input);
       if (taskId !== undefined) (await tx.doc(StartedRootDoc, taskId)).started = created;
       return created;
     }, context);
@@ -124,7 +134,7 @@ export async function startRoot(
   if (conversation === undefined) throw new Error(`no conversation #${started.conversation}`);
   // Admission is a separate commit; the request ID keeps replay from sending the prompt twice.
   const requestId = taskId === undefined ? undefined : `start_conversation:${taskId}`;
-  await conversation.submit({ type: "input", content: prompt, requestId }, context);
+  await conversation.submit({ type: "input", content: input.prompt, requestId }, context);
   return started;
 }
 
