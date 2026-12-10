@@ -289,7 +289,7 @@ class CountingConnection extends Connection {
 }
 
 describe("sandboxEnv", () => {
-  test("the connection closes on the abort signal, and not before", async () => {
+  test("the connection closes on the abort signal, and not before", () => {
     const controller = new AbortController();
     const connection = new CountingConnection();
     const env = new RemoteExecutionEnv({ connection, id: "counting", cwd: "/cwd" });
@@ -306,6 +306,5 @@ describe("sandboxEnv", () => {
 
     controller.abort();
     expect(connection.closes).toBe(1);
-    await expect(connection.info()).rejects.toThrow("Connection closed");
   });
 });

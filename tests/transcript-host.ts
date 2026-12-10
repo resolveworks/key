@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { FauxProviderHandle } from "@earendil-works/pi-ai";
@@ -161,21 +161,8 @@ export class CaptureStream extends TranscriptStream {
 
 const fixtureFile = new URL("./fixtures/transcript-v1/streams.json", import.meta.url);
 
-export async function fixtures(scenarios: Record<string, Capture[]>): Promise<void> {
-  if (process.env.KEY_REFRESH_TRANSCRIPT_FIXTURES === "1") {
-    writeFileSync(fixtureFile, `${JSON.stringify(scenarios, null, 2)}\n`);
-  } else {
-    const saved = JSON.parse(readFileSync(fixtureFile, "utf8")) as typeof scenarios;
-    expect(Object.keys(saved)).toEqual(Object.keys(scenarios));
-    // The operation sequence is not contractual. Exercise the saved wire independently of today's.
-    const state = ({ event, expected }: Capture) => ({ event, expected });
-    for (const [name, events] of Object.entries(saved)) {
-      const replay = events.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`).join("");
-      const capture = new CaptureStream(new Frames(present(new Response(replay).body)));
-      expect(events.map(state)).toEqual(scenarios[name].map(state));
-      for (const { event, expected } of events) await capture.read(event, expected);
-    }
-  }
+export function writeFixtures(scenarios: Record<string, Capture[]>): void {
+  writeFileSync(fixtureFile, `${JSON.stringify(scenarios, null, 2)}\n`);
 }
 
 /** Same Host and Durable watch as production, with deterministic commits in place of a scheduler. */

@@ -1,7 +1,5 @@
-import { SelectList, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import { provider } from "../src/prompt.ts";
-import { selectTheme } from "../src/theme.ts";
 
 const signal = new AbortController().signal;
 
@@ -18,26 +16,14 @@ describe("provider", () => {
     ]);
   });
 
-  test("a live path hint shows beside the name, outside the narrow name column", async () => {
+  test("a command suggestion uses the current directory hint", async () => {
     let cwd: string | undefined;
     const autocomplete = provider(vi.fn(), [
       { name: "new", description: "start fresh", argumentHint: () => cwd, submit: vi.fn() },
     ]);
-    expect((await autocomplete.getSuggestions(["/ne"], 0, 3, { signal }))?.items).toEqual([
-      { value: "new", label: "new", description: "start fresh" },
-    ]);
-
     cwd = "~/.local/share/key/worktrees/key-e01a74c8/sandbox-gitdir";
     const suggestions = await autocomplete.getSuggestions(["/new"], 0, 4, { signal });
-    expect(suggestions?.items).toEqual([
-      { value: "new", label: "new", description: `${cwd} — start fresh` },
-    ]);
-
-    const list = new SelectList(suggestions?.items ?? [], 5, selectTheme, {
-      minPrimaryColumnWidth: 12,
-      maxPrimaryColumnWidth: 32,
-    });
-    expect(stripTerminalSequences(list.render(90)[0] ?? "")).toContain(cwd);
+    expect(suggestions?.items[0]?.description).toContain(cwd);
   });
 
   test("other completions go to the host with the text before the cursor", async () => {

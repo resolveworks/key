@@ -69,11 +69,8 @@ export function keySetup(faux: FauxProviderHandle = fauxProvider()): KeySetup {
 }
 
 /** Open one host process's Harness over `storage`; closing it and opening another on the same setup is a restart. */
-export async function openKey(
-  storage: Storage,
-  setup: KeySetup,
-  env: FakeEnv = new FakeEnv(),
-): Promise<Harness> {
+export async function openKey(storage: Storage, setup: KeySetup): Promise<Harness> {
+  const env = new FakeEnv();
   const harness = await Harness.open(
     storage,
     {

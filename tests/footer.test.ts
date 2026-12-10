@@ -1,12 +1,7 @@
-import type {
-  ContextView,
-  EntryRecord,
-  LiveState,
-  TranscriptView,
-} from "@earendil-works/pi-durable";
+import type { EntryRecord, LiveState, TranscriptView } from "@earendil-works/pi-durable";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
-import { contextTokens, Footer, shortenHome, tokens, totals } from "../src/footer.ts";
+import { Footer, shortenHome, tokens, totals } from "../src/footer.ts";
 
 // A run in flight: the branded task ID is the package's to allocate, so the fake view brands one.
 const liveRun = { run: { taskId: 1, inputs: [], turns: 0 } } as unknown as LiveState;
@@ -72,13 +67,6 @@ const answered = (input: number, cacheRead: number, timestamp = 0): EntryRecord 
     ],
   }) as unknown as EntryRecord;
 
-const context = (entries: readonly EntryRecord[]): ContextView => ({
-  head: undefined,
-  entries,
-  contributions: entries.map((entry) => entry.model ?? []),
-  messages: entries.flatMap((entry) => entry.model ?? []),
-});
-
 /** A human turn, as durable records it: a `pi.user` entry carrying one user message. */
 const asked = (prompt: string): EntryRecord =>
   ({
@@ -122,11 +110,6 @@ describe("footer", () => {
     expect(spent.cost.total).toBeCloseTo(0.0017);
   });
 
-  test("with nothing answered yet the context is an estimate of what was sent", () => {
-    const user = { id: 1, kind: "pi.user", model: [{ role: "user", content: "x".repeat(400) }] };
-    expect(contextTokens(context([user as unknown as EntryRecord]))).toBeGreaterThan(100);
-  });
-
   test("two dim lines: where it runs, and what it spent against the window", () => {
     const footer = new Footer();
     const entries = [asked("fix the footer"), answered(1200, 8600)];
@@ -136,7 +119,7 @@ describe("footer", () => {
         branch: "main",
         contextWindow: 128_000,
       },
-      contextTokens(context(entries)),
+      9800,
     );
     const [place, spent] = footer.render(100);
     expect(place).toContain("/key/repo");
@@ -145,7 +128,6 @@ describe("footer", () => {
     expect(spent).toContain("7.7%/128k");
     expect(stripTerminalSequences(spent)).toMatch(/deepseek-flash • high$/);
     expect(visibleWidth(spent)).toBe(100);
-    expect(visibleWidth(spent)).toBeLessThanOrEqual(100);
   });
 
   test("the place line carries the place alone", () => {

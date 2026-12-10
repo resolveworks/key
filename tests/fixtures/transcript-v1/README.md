@@ -33,4 +33,5 @@ KEY_REFRESH_TRANSCRIPT_FIXTURES=1 pnpm exec vitest run tests/host.test.ts -t 'ca
 pnpm exec biome format --write tests/fixtures/transcript-v1/streams.json
 ```
 
-The growing-draft and backpressure cases in `tests/host.test.ts` don't store their frames here.
+The terminal tests replay the saved captures. The host only generates the long window and
+reconnect scenarios on an explicit refresh; Durable owns the window bounds.

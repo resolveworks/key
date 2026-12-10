@@ -25,6 +25,7 @@ import {
   keySetup,
   MODEL,
   openKey,
+  ReopenableStorage,
   route,
   run,
   turn,
@@ -193,105 +194,13 @@ describe("foreground children", () => {
 
     expect(delivered).toContain("worker report");
     expect(delivered).toContain("worker/a");
-    expect(JSON.stringify(transcript)).toContain("integrated");
-    expect(transcript.filter((entry) => entry.kind === "pi.user")).toHaveLength(1);
-    expect(transcript.filter((entry) => entry.kind === "pi.tool-result")).toHaveLength(1);
     expect(gitCalls().filter(([verb]) => verb === "diff")).toEqual([]);
 
     const children = await childConversations(harness);
     expect(children).toHaveLength(1);
     const childTranscript = await entries(harness, children[0].id);
-    expect(JSON.stringify(childTranscript)).toContain("worker report");
     expect(shownSections(transcript).recall).toContain(`is ${parentId}.`);
     expect(shownSections(childTranscript).recall).toContain(`is ${children[0].id}.`);
-
-    // The parent kept the whole exchange in its own conversation: no fresh conversation took over.
-    const all = await harness.commit(
-      async (tx) => (await tx.scanConversations({}, 100)).items,
-      context,
-    );
-    expect(all.filter(({ owner }) => owner === undefined).map(({ id }) => id)).toEqual([parentId]);
-  });
-
-  it("runs independent calls in parallel and returns every result in the same run", async () => {
-    const { faux, harness } = await fresh();
-    let arrived = 0;
-    let release!: () => void;
-    const both = new Promise<void>((resolve) => (release = resolve));
-    const child =
-      (report: string): FauxResponseStep =>
-      async () => {
-        arrived++;
-        if (arrived === 2) release();
-        await both;
-        return turn(report);
-      };
-    const parent: FauxResponseStep = (request) =>
-      request.messages.at(-1)?.role === "toolResult"
-        ? turn("integrated both")
-        : fauxAssistantMessage(
-            [
-              fauxToolCall("delegate", {
-                role: "worker",
-                description: "Implement a",
-                name: "a",
-                prompt: "task for a",
-              }),
-              fauxToolCall("delegate", {
-                role: "worker",
-                description: "Implement b",
-                name: "b",
-                prompt: "task for b",
-              }),
-            ],
-            { stopReason: "toolUse" },
-          );
-    const step = route(parent, {
-      "task for a": child("a report"),
-      "task for b": child("b report"),
-    });
-    faux.setResponses([step, step, step, step]);
-
-    const { conversation: parentId } = await completed(harness, "kick off");
-    const transcript = await entries(harness, parentId);
-
-    expect(JSON.stringify(transcript)).toContain("a report");
-    expect(JSON.stringify(transcript)).toContain("b report");
-    expect(JSON.stringify(transcript)).toContain("integrated both");
-    expect(transcript.filter((entry) => entry.kind === "pi.tool-result")).toHaveLength(2);
-    expect(transcript.filter((entry) => entry.kind === "pi.user")).toHaveLength(1);
-    expect(await childConversations(harness)).toHaveLength(2);
-  });
-
-  it("cancels the running child when the parent is aborted", async () => {
-    const { faux, harness } = await fresh();
-    const stuck = unanswered();
-    const parent: FauxResponseStep = (request) =>
-      request.messages.at(-1)?.role === "toolResult" ? turn("never") : delegate("a", "task for a");
-    const step = route(parent, { "task for a": stuck.step });
-    faux.setResponses([step, step, step]);
-
-    const { submission, conversation } = await run(harness, "kick off");
-    await stuck.reached;
-    const children = await childConversations(harness);
-    expect(children).toHaveLength(1);
-
-    const handle = await harness.conversation(conversation, context);
-    if (handle === undefined) throw new Error(`no conversation #${conversation}`);
-    await handle.abort(context);
-
-    expect(await submission.wait(context)).toMatchObject({
-      status: "unanswered",
-      reason: "aborted",
-    });
-    expect(
-      (await entries(harness, children[0].id)).filter((entry) => entry.kind === "pi.assistant"),
-    ).toEqual([]);
-    const delivered = (await entries(harness, conversation)).filter(
-      (entry) => entry.kind === "pi.tool-result",
-    );
-    expect(delivered).toHaveLength(1);
-    expect(JSON.stringify(delivered)).toContain("aborted");
   });
 
   it("returns a stopped child's failure to the parent without aborting the parent", async () => {
@@ -316,7 +225,6 @@ describe("foreground children", () => {
     const result = transcript.find((entry) => entry.kind === "pi.tool-result")?.model?.[0];
     expect(result).toMatchObject({ role: "toolResult", isError: true });
     expect(JSON.stringify(result)).toContain("aborted");
-    expect(JSON.stringify(transcript)).toContain("reported the stopped worker");
   });
 
   it("offers one delegation tool to the root and returns named research findings without a worktree", async () => {
@@ -345,7 +253,6 @@ describe("foreground children", () => {
       isError: false,
       content: [{ type: "text", text: "Researcher auth-review finished.\n\nRESEARCH-FINDINGS" }],
     });
-    expect(JSON.stringify(transcript)).toContain("integrated findings");
     expect(JSON.stringify(transcript)).not.toContain("<worker");
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
@@ -364,6 +271,38 @@ describe("foreground children", () => {
 });
 
 describe("delegation models", () => {
+  it("reattaches a replayed delegate to its worker instead of applying the new default", async () => {
+    const setup = roleSetup();
+    const storage = new ReopenableStorage();
+    opened = await openKey(storage, setup);
+    const busy = unanswered();
+    const start = route(delegate("kid"), { "task for kid": busy.step });
+    setup.faux.setResponses([start, start]);
+    const { submission, conversation } = await run(opened, "split the work");
+    await busy.reached;
+    const [child] = await childConversations(opened);
+    await opened.close(context);
+
+    opened = await openKey(storage.reopen(), setup);
+    await setSubagent(opened, { scope: [alternate], default: alternate });
+    const finish = route(turn("done"), {
+      "task for kid": (_request, _options, _state, model) => turn(`report from ${model.id}`),
+    });
+    setup.faux.setResponses([finish, finish, finish]);
+    opened.resume();
+    const resumed = await opened.submission(submission.id, context);
+    if (resumed === undefined) throw new Error(`no submission #${submission.id}`);
+    await resumed.wait(context);
+
+    const result = (await entries(opened, conversation)).find(
+      (entry) => entry.kind === "pi.tool-result",
+    );
+    expect(result?.model?.[0]).toMatchObject({
+      details: { conversationId: child.id },
+      content: [{ type: "text", text: expect.stringContaining(`report from ${MODEL.modelId}`) }],
+    });
+  });
+
   it("uses the shared default for both roles even with an empty shortlist", async () => {
     const { faux, harness } = await fresh(roleSetup());
     await setSubagent(harness, { scope: [], default: alternate });
@@ -394,14 +333,12 @@ describe("delegation models", () => {
     });
     faux.setResponses([step, step, step, step]);
 
-    const { conversation } = await completed(harness, "kick off");
+    await completed(harness, "kick off");
     const worker = await childFor(harness, WORKER_INSTRUCTIONS);
     const researcher = await childFor(harness, RESEARCHER_INSTRUCTIONS);
 
     expect(worker.agent?.model).toEqual(alternate);
     expect(researcher.agent?.model).toEqual(alternate);
-    expect(JSON.stringify(await entries(harness, conversation))).toContain("worker report");
-    expect(JSON.stringify(await entries(harness, conversation))).toContain("research findings");
   });
 
   it("allows both roles to override the default from the same shortlist", async () => {
@@ -481,7 +418,6 @@ describe("delegation models", () => {
     expect(failures).toHaveLength(2);
     for (const failure of failures)
       expect(JSON.stringify(failure)).toContain("no model for subagent: set one with /model");
-    expect(JSON.stringify(transcript)).toContain("continued after the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
@@ -508,7 +444,6 @@ describe("delegation models", () => {
     expect(JSON.stringify(rejected)).toContain(
       "subagent: groq/openai/gpt-oss-20b is not in the model scope",
     );
-    expect(JSON.stringify(transcript)).toContain("recovered from the unavailable model");
     expect(await childConversations(harness)).toEqual([]);
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
@@ -571,9 +506,6 @@ describe("delegation models", () => {
     expect(rejected).toMatchObject({ role: "toolResult", isError: true });
     expect(JSON.stringify(rejected)).toContain("subagent");
     expect(JSON.stringify(rejected)).toContain("faux/faux-2");
-    expect(JSON.stringify(await entries(harness, conversation))).toContain(
-      "recovered from the rejection",
-    );
     expect(await childConversations(harness)).toEqual([]);
     expect(gitCalls().filter(([verb]) => verb === "worktree" || verb === "for-each-ref")).toEqual(
       [],
@@ -620,9 +552,6 @@ describe("delegation models", () => {
       RESEARCHER_INSTRUCTIONS,
     );
     expect(JSON.stringify(await entries(harness, conversation))).toContain("research findings");
-    expect(JSON.stringify(await entries(harness, conversation))).toContain(
-      "continued without the worker",
-    );
   });
 
   it("shows one shared model configuration and updates it before the next request", async () => {

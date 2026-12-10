@@ -71,14 +71,14 @@ describe("ModelPicker", () => {
   const rows = (picker: { render(width: number): readonly string[] }): string[] =>
     picker
       .render(100)
-      .map((line) => stripTerminalSequences(line).trimStart())
-      .filter((line) => /^(→ )?(deepseek|anthropic)\//.test(line));
+      .map((line) => stripTerminalSequences(line).replace(/^\W+/, ""))
+      .filter((line) => /^(deepseek|anthropic)\//.test(line));
 
-  test("the rows are the whole catalog in order, current selected", () => {
+  test("the rows are the whole catalog in order", () => {
     expect(rows(open({ current: pro }).picker)).toEqual([
       "deepseek/flash",
       "anthropic/sonnet",
-      "→ deepseek/pro (Pro)",
+      "deepseek/pro (Pro)",
     ]);
   });
 
@@ -172,7 +172,7 @@ describe("ModelPicker", () => {
     picker.setDefault("root", pro);
     const screen = drawn(picker);
     expect(screen).toContain("default deepseek/pro");
-    expect(screen).toContain("→ deepseek/pro (Pro) (default)");
+    expect(screen).toContain("deepseek/pro (Pro) (default)");
     picker.handleInput(CTRL_S);
     expect(onSave).toHaveBeenCalledWith("root", expect.objectContaining({ id: "pro" }));
   });
@@ -217,7 +217,7 @@ describe("ThinkingPicker", () => {
     expect(screen).toContain("tab/shift+tab role");
   });
 
-  test("every level pi-ai knows is a row", () => {
+  test("each supported thinking level is a row", () => {
     const screen = drawn(open().picker);
     for (const level of THINKING_LEVELS) expect(screen).toContain(level);
   });

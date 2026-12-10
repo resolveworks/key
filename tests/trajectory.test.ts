@@ -37,12 +37,12 @@ describe("transcript", () => {
     expect(rows.some((row) => row.includes("fix the failing test"))).toBe(true);
   });
 
-  it("assistant text renders as markdown and thinking renders above it", () => {
+  it("thinking appears above the reply", () => {
     const rendered = text(
       view([
         answer(1, [
           { type: "thinking", thinking: "The test is flaky." },
-          { type: "text", text: "The **fix** is to await the promise." },
+          { type: "text", text: "The fix is to await the promise." },
         ]),
       ]),
     );

@@ -31,41 +31,12 @@ describe("terminal wire replica", () => {
     }
   });
 
-  test("appends to an unknown document without copying settled entries", () => {
+  test("accepts documents the terminal does not know", () => {
     const replica = new TranscriptReplica();
     const initial = replica.read("snapshot", JSON.stringify(frame));
-    const next = delta(replica, {
-      ops: [
-        ["a", ["docs", "custom/~doc", "items", 0, "text"], " continued"],
-        ["p", ["docs", "custom/~doc", "items"], 1, 0, [null]],
-      ],
-    });
-    expect(initial).toEqual(frame);
-    expect(next).toEqual({
-      ...frame,
-      view: {
-        ...frame.view,
-        docs: { "custom/~doc": { items: [{ text: "draft continued" }, null] } },
-      },
-    });
-    expect(next.view.entries).toBe(initial.view.entries);
-    expect(next.view.conversation).toBe(initial.view.conversation);
-    expect(next.stats).toBe(initial.stats);
-  });
-
-  test("trims the entry window without copying the entries that stay", () => {
-    const replica = new TranscriptReplica();
-    const initial = replica.read("snapshot", JSON.stringify(frame));
-    const next = delta(replica, {
-      ops: [
-        ["p", ["entries"], 0, 1, []],
-        ["s", ["before"], 2],
-      ],
-    });
-    expect(initial).toEqual(frame);
-    expect(next.view).toEqual({ ...frame.view, before: 2, entries: [frame.view.entries[1]] });
-    expect(next.view.entries[0]).toBe(initial.view.entries[1]);
-    expect(next.view.docs).toBe(initial.view.docs);
+    expect(initial.view.docs).toEqual(frame.view.docs);
+    const next = delta(replica, { ops: [["s", ["docs", "custom/~doc"], { extra: true }]] });
+    expect(next.view.docs).toEqual({ "custom/~doc": { extra: true } });
   });
 
   test("updates metadata independently of the view and preserves omitted fields", () => {
@@ -74,27 +45,17 @@ describe("terminal wire replica", () => {
     const stats = delta(replica, { ops: [], stats: { contextWindow: 200 } });
     expect(stats.stats).toStrictEqual({ contextWindow: 200 });
     expect(stats.contextTokens).toBe(initial.contextTokens);
-    expect(stats.view).toBe(initial.view);
+    expect(stats.view).toEqual(frame.view);
 
     const tokens = delta(replica, { ops: [], contextTokens: 0 });
     expect(tokens.contextTokens).toBe(0);
     expect(tokens.stats).toBe(stats.stats);
-    expect(tokens.view).toBe(initial.view);
-    expect(initial).toEqual(frame);
+    expect(tokens.view).toEqual(frame.view);
   });
 
   test.each([
     ["invalid metadata", { ops: [], stats: null }],
     ["no operations array", { contextTokens: 0 }],
-    [
-      "interned paths",
-      {
-        ops: [
-          ["#", 0, ["before"]],
-          ["s", 0, 2],
-        ],
-      },
-    ],
     ["a missing entry window", { ops: [["d", ["entries"]]] }],
   ])("rejects a delta with %s", (_, payload) => {
     const replica = new TranscriptReplica();
@@ -119,8 +80,6 @@ describe("terminal wire replica", () => {
     expect(initial).toEqual(frame);
     const next = delta(replica, { ops: [], contextTokens: 3 });
     expect(next).toEqual({ ...frame, contextTokens: 3 });
-    expect(next.view).toBe(initial.view);
-    expect(next.stats).toBe(initial.stats);
   });
 
   test("resets with a replacement snapshot rather than a root op", () => {

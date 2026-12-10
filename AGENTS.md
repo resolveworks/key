@@ -19,7 +19,9 @@ make it visibly wrong — silence and recovery are where bugs hide.
 
 ## Constraints
 
-- Behavior tests live under `tests/`.
+- Behavior tests live under `tests/`. Trust upstream to test its documented
+  behavior. Test what Key decides at the boundary, not whether a library
+  keeps its promises.
 - The restart is the crash-recovery path; do not add a hot-reload that
   skips it.
 - The pre-commit hook runs biome (with auto-fix), `pnpm check`, and

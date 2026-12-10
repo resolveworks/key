@@ -1,29 +1,17 @@
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai";
-import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { describe, expect, test } from "vitest";
 import { FileCredentialStore } from "../src/auth.ts";
 
 const authPath = (): string => join(mkdtempSync(join(tmpdir(), "key-auth-")), "auth.json");
 
 describe("FileCredentialStore", () => {
-  test("a login survives a fresh Models reading the same file", async () => {
+  test("writes credentials to a private file a new store can read", async () => {
     const path = authPath();
-    const first = createModels({ credentials: new FileCredentialStore(path) });
-    first.setProvider(deepseekProvider());
-    await first.login("deepseek", "api_key", {
-      prompt: async () => "sk-test",
-      notify: () => {},
-    });
-
-    const reopened = createModels({ credentials: new FileCredentialStore(path) });
-    reopened.setProvider(deepseekProvider());
-    expect(await reopened.getAuth("deepseek")).toMatchObject({
-      auth: { apiKey: "sk-test" },
-      source: "stored credential",
-    });
+    const credential = { type: "api_key", key: "sk-test" } as const;
+    await new FileCredentialStore(path).modify("deepseek", async () => credential);
+    expect(await new FileCredentialStore(path).read("deepseek")).toEqual(credential);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
       deepseek: { type: "api_key", key: "sk-test" },
