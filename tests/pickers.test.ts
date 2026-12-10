@@ -28,6 +28,7 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   name,
   contextWindow: 4096,
   thinkingLevel: "high",
+  thinkingLevels: ["off", "minimal", "low", "medium", "high"],
 });
 
 /** One catalog in the caller's order: the pickers keep it. */

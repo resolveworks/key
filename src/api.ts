@@ -68,7 +68,11 @@ const ConversationModelInput = compile(ModelRefInput);
 
 const CycleInput = compile(obj({ direction: oneOf(["forward", "backward"]) }));
 
-const ThinkingInput = compile(obj({ role: RoleInput, level: oneOf(THINKING_LEVELS) }));
+const ThinkingLevelInput = oneOf(THINKING_LEVELS);
+
+const ThinkingInput = compile(obj({ role: RoleInput, level: ThinkingLevelInput }));
+
+const ConversationThinkingInput = compile(obj({ model: ModelRefInput, level: ThinkingLevelInput }));
 
 const LoginInput = compile(
   obj({ provider: str({ minLength: 1 }), type: oneOf(["api_key", "oauth"]) }),
@@ -98,7 +102,7 @@ const index = `key host
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
-  GET  /api/models                     the available catalog and effective Main/Subagent selections
+  GET  /api/models                     the available catalog (with thinkingLevels) and effective selections
   POST /api/models/scope               {target, add, remove, order}: edit one target's shortlist
                                         add appends available models; remove forgets named choices
                                         order reorders named members in place; [] leaves their order alone
@@ -106,6 +110,7 @@ const index = `key host
   GET  /api/conversations/:id/models   a conversation's role and model
   POST /api/conversations/:id/model    {provider, modelId}: switch its model
   POST /api/conversations/:id/model/cycle {direction}: step through its target's shortlist
+  POST /api/conversations/:id/thinking {model: {provider, modelId}, level}: set thinking on the current model
   GET  /api/thinking                   each role's thinking default
   POST /api/thinking                   {role, level}: set one
   GET  /api/providers                  providers and their auth methods
@@ -250,12 +255,8 @@ export function api(host: Host) {
       .post(
         "/api/conversations/:id/model",
         validator("json", (body) => accept(ConversationModelInput.validate(body))),
-        async (c) => {
-          const { provider, modelId } = c.req.valid("json");
-          return c.json(
-            await host.setConversationModel(Number(c.req.param("id")), { provider, modelId }),
-          );
-        },
+        async (c) =>
+          c.json(await host.setConversationModel(Number(c.req.param("id")), c.req.valid("json"))),
       )
       .post(
         "/api/conversations/:id/model/cycle",
@@ -263,6 +264,15 @@ export function api(host: Host) {
         async (c) => {
           const { direction } = c.req.valid("json");
           return c.json(await host.cycleConversationModel(Number(c.req.param("id")), direction));
+        },
+      )
+      .post(
+        "/api/conversations/:id/thinking",
+        validator("json", (body) => accept(ConversationThinkingInput.validate(body))),
+        async (c) => {
+          const { model, level } = c.req.valid("json");
+          await host.setConversationThinking(Number(c.req.param("id")), model, level);
+          return c.body(null, 202);
         },
       )
       .get("/api/models", async (c) => c.json(await host.modelSettings()))

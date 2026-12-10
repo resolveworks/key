@@ -43,6 +43,7 @@ export type ModelInfo = {
   readonly contextWindow: number;
   /** The main role's effective startup thinking level on this model. */
   readonly thinkingLevel: ModelThinkingLevel;
+  readonly thinkingLevels: readonly ModelThinkingLevel[];
 };
 
 /** Saved preferences survive changes to the available catalog. */
@@ -78,10 +79,14 @@ export function modelName(ref: ModelRef): string {
   return `${ref.provider}/${ref.modelId}`;
 }
 
+export function modelRef({ provider, id }: Pick<ModelInfo, "provider" | "id">): ModelRef {
+  return { provider, modelId: id };
+}
+
 export function availableModelKeys(
   models: readonly Pick<ModelInfo, "provider" | "id">[],
 ): ReadonlySet<string> {
-  return new Set(models.map(({ provider, id }) => modelKey({ provider, modelId: id })));
+  return new Set(models.map((model) => modelKey(modelRef(model))));
 }
 
 export function effectiveSelection(

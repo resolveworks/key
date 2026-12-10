@@ -7,6 +7,7 @@ import {
   type AuthType,
   clampThinkingLevel,
   contentText,
+  getSupportedThinkingLevels,
   type Models,
   type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
@@ -56,6 +57,7 @@ import {
   availableModelKeys,
   effectiveSelection,
   effectiveSelections,
+  type ModelConfiguration,
   type ModelInfo,
   ModelPreferencesDoc,
   type ModelSelections,
@@ -215,6 +217,7 @@ export class Host {
         name: model.name,
         contextWindow: model.contextWindow,
         thinkingLevel: clampThinkingLevel(model, thinking.root),
+        thinkingLevels: getSupportedThinkingLevels(model),
       })),
     };
   }
@@ -309,28 +312,25 @@ export class Host {
 
   /** A conversation's role and current model, from its ownership and the agent document. */
   async conversationModels(id: number): Promise<{ role: Role; model: ModelRef }> {
+    const conversationId = id as ConversationId;
     return this.#harness.commit(
-      (tx) => this.#conversationModels(tx, id as ConversationId),
+      async (tx) => ({
+        role: await this.#roleOf(tx, conversationId),
+        model: await this.#currentModel(tx, conversationId),
+      }),
       context,
     );
   }
 
   /** Switch a conversation's model to any available one, restoring its role's thinking target. */
-  async setConversationModel(
-    id: number,
-    ref: ModelRef,
-  ): Promise<{ model: ModelRef; thinkingLevel: ModelThinkingLevel }> {
-    const catalog = await this.#catalog();
-    this.#requireAvailable(catalog, ref);
+  async setConversationModel(id: number, ref: ModelRef): Promise<ModelConfiguration> {
+    this.#requireAvailable(await this.#catalog(), ref);
+    const conversationId = id as ConversationId;
     return this.#harness.commit(async (tx) => {
-      const conversationId = id as ConversationId;
-      const current = await this.#conversationModels(tx, conversationId);
-      const thinkingLevel = clampThinkingLevel(
-        this.#model(ref),
-        await this.#thinkingFor(tx, current.role),
-      );
-      await configure(tx, conversationId, { model: { ...ref }, thinkingLevel });
-      return { model: { ...ref }, thinkingLevel };
+      const role = await this.#roleOf(tx, conversationId);
+      const configuration = await this.#modelConfiguration(tx, ref, role);
+      await configure(tx, conversationId, configuration);
+      return configuration;
     }, context);
   }
 
@@ -338,20 +338,36 @@ export class Host {
   async cycleConversationModel(
     id: number,
     direction: "forward" | "backward",
-  ): Promise<{ model: ModelRef; thinkingLevel: ModelThinkingLevel }> {
+  ): Promise<ModelConfiguration> {
     const catalog = await this.#catalog();
+    const conversationId = id as ConversationId;
     return this.#harness.commit(async (tx) => {
-      const conversationId = id as ConversationId;
-      const current = await this.#conversationModels(tx, conversationId);
-      const target = modelTarget(current.role);
+      const role = await this.#roleOf(tx, conversationId);
+      const target = modelTarget(role);
       const { scope } = effectiveSelection((await tx.doc(ModelPreferencesDoc))[target], catalog);
-      const next = nextInScope(scope, current.model, direction);
-      const thinkingLevel = clampThinkingLevel(
-        this.#model(next),
-        await this.#thinkingFor(tx, current.role),
-      );
-      await configure(tx, conversationId, { model: { ...next }, thinkingLevel });
-      return { model: { ...next }, thinkingLevel };
+      const next = nextInScope(scope, await this.#currentModel(tx, conversationId), direction);
+      const configuration = await this.#modelConfiguration(tx, next, role);
+      await configure(tx, conversationId, configuration);
+      return configuration;
+    }, context);
+  }
+
+  /** Change thinking only if the model the client picked the level for is still current. */
+  async setConversationThinking(
+    id: number,
+    expectedModel: ModelRef,
+    level: ModelThinkingLevel,
+  ): Promise<void> {
+    const conversationId = id as ConversationId;
+    await this.#harness.commit(async (tx) => {
+      const model = await this.#currentModel(tx, conversationId);
+      if (modelKey(model) !== modelKey(expectedModel))
+        throw new Error(
+          `conversation #${id} now uses ${modelName(model)}, not ${modelName(expectedModel)}`,
+        );
+      if (!getSupportedThinkingLevels(this.#model(model)).includes(level))
+        throw new Error(`${modelName(model)} does not support thinking level ${level}`);
+      await configure(tx, conversationId, { thinkingLevel: level });
     }, context);
   }
 
@@ -425,7 +441,7 @@ export class Host {
   }
 
   /** One catalog model, or the loud failure of a default that names none. */
-  #model(ref: { readonly provider: string; readonly modelId: string }) {
+  #model(ref: ModelRef) {
     const model = this.#options.models.getModel(ref.provider, ref.modelId);
     if (model === undefined) throw new Error(`unknown model: ${ref.provider}/${ref.modelId}`);
     return model;
@@ -443,18 +459,16 @@ export class Host {
     throw new Error(`model ${modelName(ref)} is not available`);
   }
 
-  /** The level a role's conversations start at. */
-  async #thinkingFor(tx: Tx, role: Role): Promise<ModelThinkingLevel> {
-    const defaults = await tx.doc(ThinkingDefaultsDoc);
-    return defaults[role] ?? DEFAULT_THINKING_LEVEL;
+  /** A model starts on the role's default, clamped to what the model supports. */
+  async #modelConfiguration(tx: Tx, model: ModelRef, role: Role): Promise<ModelConfiguration> {
+    const level = (await tx.doc(ThinkingDefaultsDoc))[role] ?? DEFAULT_THINKING_LEVEL;
+    return { model: { ...model }, thinkingLevel: clampThinkingLevel(this.#model(model), level) };
   }
 
-  /** A conversation's stored role and current model, with its model present. */
-  async #conversationModels(tx: Tx, id: ConversationId): Promise<{ role: Role; model: ModelRef }> {
-    const role = await this.#roleOf(tx, id);
-    const agent = await tx.doc(AgentDoc, id);
-    if (agent.model === undefined) throw new Error(`conversation #${id} has no model`);
-    return { role, model: { ...agent.model } };
+  async #currentModel(tx: Tx, id: ConversationId): Promise<ModelRef> {
+    const { model } = await tx.doc(AgentDoc, id);
+    if (model === undefined) throw new Error(`conversation #${id} has no model`);
+    return { ...model };
   }
 
   /** A conversation's role from its owner: the root is ownerless, children their delegation. */
@@ -494,17 +508,9 @@ export class Host {
         choice?.model ??
         modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
       if (choice?.model !== undefined) this.#requireAvailable(catalog, model);
-      const thinkingLevel = clampThinkingLevel(
-        this.#model(model),
-        await this.#thinkingFor(tx, "root"),
-      );
+      const configuration = await this.#modelConfiguration(tx, model, "root");
       const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await configure(tx, created.id, {
-        model: { ...model },
-        cwd,
-        thinkingLevel,
-        instructions: AGENT_INSTRUCTIONS,
-      });
+      await configure(tx, created.id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
       return created.id;
     }, context);
     const conversation = await this.#conversation(id);

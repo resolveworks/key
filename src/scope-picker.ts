@@ -11,6 +11,7 @@ import {
   type ModelTarget,
   modelKey,
   modelName,
+  modelRef,
   modelTargetLabel,
   type ScopeEdit,
   scopeEdit,
@@ -24,9 +25,7 @@ type TargetState = {
   saved: readonly ModelRef[];
 };
 
-const refOf = (model: ModelInfo): ModelRef => ({ provider: model.provider, modelId: model.id });
-
-const keyOf = (model: ModelInfo): string => modelKey(refOf(model));
+const keyOf = (model: ModelInfo): string => modelKey(modelRef(model));
 
 const draftFor = (selection?: ModelSelection): TargetState => ({
   default: selection?.default,
@@ -96,7 +95,8 @@ export class ScopePicker extends TabPicker<ModelTarget> {
       return;
     }
     if (matchesKey(data, Key.ctrl("a"))) {
-      this.#enableAll();
+      this.#addModels(this.#models);
+      this.refresh();
       return;
     }
     if (matchesKey(data, Key.ctrl("x"))) {
@@ -129,7 +129,7 @@ export class ScopePicker extends TabPicker<ModelTarget> {
     const draft = this.#state.draft;
     const key = keyOf(model);
     const index = draft.findIndex((ref) => modelKey(ref) === key);
-    if (index < 0) draft.push(refOf(model));
+    if (index < 0) draft.push(modelRef(model));
     else draft.splice(index, 1);
     this.refresh();
   }
@@ -140,33 +140,22 @@ export class ScopePicker extends TabPicker<ModelTarget> {
     const providerModels = this.#models.filter((model) => model.provider === selected.provider);
     const draft = this.#state.draft;
     const present = new Set(draft.map(modelKey));
-    const keys = providerModels.map((model) => modelKey(refOf(model)));
-    if (keys.every((key) => present.has(key))) {
-      const removed = new Set(keys);
-      this.#state.draft = draft.filter((ref) => !removed.has(modelKey(ref)));
+    const keys = new Set(providerModels.map(keyOf));
+    if ([...keys].every((key) => present.has(key))) {
+      this.#state.draft = draft.filter((ref) => !keys.has(modelKey(ref)));
     } else {
-      for (const model of providerModels) {
-        const ref = refOf(model);
-        const key = modelKey(ref);
-        if (present.has(key)) continue;
-        present.add(key);
-        draft.push(ref);
-      }
+      this.#addModels(providerModels);
     }
     this.refresh();
   }
 
-  #enableAll(): void {
-    const draft = this.#state.draft;
-    const present = new Set(draft.map(modelKey));
-    for (const model of this.#models) {
-      const ref = refOf(model);
-      const key = modelKey(ref);
-      if (present.has(key)) continue;
-      present.add(key);
-      draft.push(ref);
+  #addModels(models: readonly ModelInfo[]): void {
+    const members = new Map(this.#state.draft.map((ref) => [modelKey(ref), ref]));
+    for (const model of models) {
+      const ref = modelRef(model);
+      members.set(modelKey(ref), ref);
     }
-    this.refresh();
+    this.#state.draft = [...members.values()];
   }
 
   #clear(): void {

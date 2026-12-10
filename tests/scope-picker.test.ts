@@ -36,6 +36,7 @@ const model = (provider: string, id: string, name = ""): ModelInfo => ({
   name,
   contextWindow: 4096,
   thinkingLevel: "high",
+  thinkingLevels: ["off", "minimal", "low", "medium", "high"],
 });
 
 const catalog = [

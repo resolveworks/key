@@ -79,9 +79,24 @@ const catalog: readonly ModelInfo[] = [
     name: "Flash",
     contextWindow: 128_000,
     thinkingLevel: "high",
+    thinkingLevels: ["off", "minimal", "low", "medium", "high"],
   },
-  { provider: "deepseek", id: "chat", name: "Chat", contextWindow: 64_000, thinkingLevel: "high" },
-  { provider: "deepseek", id: "plain", name: "Plain", contextWindow: 32_000, thinkingLevel: "off" },
+  {
+    provider: "deepseek",
+    id: "chat",
+    name: "Chat",
+    contextWindow: 64_000,
+    thinkingLevel: "high",
+    thinkingLevels: ["off", "minimal", "low", "medium", "high"],
+  },
+  {
+    provider: "deepseek",
+    id: "plain",
+    name: "Plain",
+    contextWindow: 32_000,
+    thinkingLevel: "off",
+    thinkingLevels: ["off"],
+  },
 ];
 
 const catalogKeys = availableModelKeys(catalog);

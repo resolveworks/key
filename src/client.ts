@@ -13,6 +13,7 @@ import {
   type Cursor,
   type EntryRecord,
   type InboxState,
+  type ModelRef,
   type Page,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
@@ -52,8 +53,8 @@ import {
   type ModelConfiguration,
   type ModelInfo,
   type ModelTarget,
-  modelKey,
   modelName,
+  modelRef,
   modelTarget,
   nextInScope,
   type ScopeEdit,
@@ -79,9 +80,14 @@ export const keybinds: KeybindingsConfig = {
 };
 
 const configuration = (model: ModelInfo): ModelConfiguration => ({
-  model: { provider: model.provider, modelId: model.id },
+  model: modelRef(model),
   thinkingLevel: model.thinkingLevel,
 });
+
+const catalogModel = (models: readonly ModelInfo[], ref?: ModelRef): ModelInfo | undefined =>
+  ref === undefined
+    ? undefined
+    : models.find(({ provider, id }) => provider === ref.provider && id === ref.modelId);
 
 /** A fresh trajectory keeps its directory and explicit configuration until `/new` resets it. */
 type Fresh = {
@@ -91,9 +97,6 @@ type Fresh = {
 };
 
 type View = Fresh | { readonly kind: "transcript"; readonly id: number };
-
-/** The picker that issued an async choice, so a late answer cannot close or overwrite its successor. */
-type PickerTicket = { current: boolean };
 
 /** What the screen shows: one view, or an overlay covering the view it left — escape
  * returns there, draft intact. */
@@ -372,12 +375,16 @@ export async function open(
   const readSettings = async () => {
     const response = await call(() => client.api.models.$get());
     const settings = await response.json();
-    const saved = settings.selections.root?.default;
-    const model = settings.models.find(
-      (model) => model.provider === saved?.provider && model.id === saved.modelId,
-    );
+    const model = catalogModel(settings.models, settings.selections.root?.default);
     defaultConfiguration = model === undefined ? undefined : configuration(model);
     return settings;
+  };
+
+  const readConversationModels = async (id: number) => {
+    const response = await call(() =>
+      client.api.conversations[":id"].models.$get({ param: { id: String(id) } }),
+    );
+    return response.json();
   };
 
   /** Change the composer without moving the screen: the view that shows it keeps showing it. */
@@ -392,40 +399,8 @@ export async function open(
   /** Close an overlay onto the current version of the view it covered. */
   const closeTo = (back: View): View => (back.kind === "new" ? composer : back);
 
-  const chooseConversation = async (
-    back: View & { readonly kind: "transcript" },
-    ticket: PickerTicket,
-    chosen: ModelInfo,
-  ): Promise<void> => {
-    try {
-      await call(() =>
-        client.api.conversations[":id"].model.$post({
-          param: { id: String(back.id) },
-          json: { provider: chosen.provider, modelId: chosen.id },
-        }),
-      );
-      if (!ticket.current) return;
-      ticket.current = false;
-      swap(back);
-    } catch (error) {
-      if (ticket.current) fail(error);
-    }
-  };
-
-  const chooseFresh = (ticket: PickerTicket, chosen: ModelInfo): void => {
-    if (!ticket.current) return;
-    ticket.current = false;
-    const next = {
-      ...composer,
-      configuration: configuration(chosen),
-    };
-    updateComposer(next);
-    swap(next);
-  };
-
   /** Enter changes the active model; saving a startup default leaves the active context alone. */
   const showModels = async (back: View): Promise<void> => {
-    const ticket: PickerTicket = { current: true };
     await overlay(back, async () => {
       const settings = await readSettings();
       const current =
@@ -434,44 +409,46 @@ export async function open(
               role: "root" as const,
               model: back.configuration?.model ?? settings.selections.root?.default,
             }
-          : await (
-              await call(() =>
-                client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
-              )
-            ).json();
-      let picker: ModelPicker;
-      const save = async (target: ModelTarget, chosen: ModelInfo): Promise<void> => {
-        try {
-          await call(() =>
-            client.api.models.default.$post({
-              json: { target, provider: chosen.provider, modelId: chosen.id },
-            }),
-          );
-          const model = { provider: chosen.provider, modelId: chosen.id };
-          if (target === "root") defaultConfiguration = configuration(chosen);
-          picker.setDefault(target, model);
-          if (mode.kind === "overlay" && mode.picker === picker) {
-            notice = undefined;
-            render();
-          }
-        } catch (error) {
-          if (mode.kind === "overlay" && mode.picker === picker) fail(error);
-        }
-      };
-      picker = new ModelPicker(tui, {
+          : await readConversationModels(back.id);
+      const isOpen = (): boolean => mode.kind === "overlay" && mode.picker === picker;
+      const picker = new ModelPicker(tui, {
         models: settings.models,
         current: current.model,
         target: modelTarget(current.role),
         selections: settings.selections,
-        onSelect: (chosen) => {
-          if (back.kind === "new") chooseFresh(ticket, chosen);
-          else void chooseConversation(back, ticket, chosen);
+        onSelect: async (chosen) => {
+          if (back.kind === "new") {
+            updateComposer({ ...composer, configuration: configuration(chosen) });
+            swap(composer);
+            return;
+          }
+          try {
+            await call(() =>
+              client.api.conversations[":id"].model.$post({
+                param: { id: String(back.id) },
+                json: modelRef(chosen),
+              }),
+            );
+            if (isOpen()) swap(back);
+          } catch (error) {
+            if (isOpen()) fail(error);
+          }
         },
-        onSave: (target, chosen) => void save(target, chosen),
-        onCancel: () => {
-          ticket.current = false;
-          swap(closeTo(back));
+        onSave: async (target, chosen) => {
+          const model = modelRef(chosen);
+          try {
+            await call(() => client.api.models.default.$post({ json: { target, ...model } }));
+            if (target === "root") defaultConfiguration = configuration(chosen);
+            picker.setDefault(target, model);
+            if (isOpen()) {
+              notice = undefined;
+              render();
+            }
+          } catch (error) {
+            if (isOpen()) fail(error);
+          }
         },
+        onCancel: () => swap(closeTo(back)),
       });
       return picker;
     });
@@ -511,16 +488,7 @@ export async function open(
     await overlay(back, async () => {
       const response = await call(() => client.api.thinking.$get());
       const { defaults } = await response.json();
-      const role =
-        back.kind === "new"
-          ? "root"
-          : (
-              await (
-                await call(() =>
-                  client.api.conversations[":id"].models.$get({ param: { id: String(back.id) } }),
-                )
-              ).json()
-            ).role;
+      const role = back.kind === "new" ? "root" : (await readConversationModels(back.id)).role;
       const picker = new ThinkingPicker(
         tui,
         defaults,
@@ -531,9 +499,7 @@ export async function open(
             const settings = await readSettings();
             const pending = composer.configuration?.model;
             if (pending !== undefined) {
-              const model = settings.models.find(
-                (model) => model.provider === pending.provider && model.id === pending.modelId,
-              );
+              const model = catalogModel(settings.models, pending);
               if (model === undefined)
                 throw new Error(`model ${modelName(pending)} is not available`);
               updateComposer({ ...composer, configuration: configuration(model) });
@@ -849,10 +815,7 @@ export async function open(
           composer.configuration?.model ?? configured?.default,
           direction,
         );
-        const available = settings.models.find(
-          (candidate) =>
-            modelKey({ provider: candidate.provider, modelId: candidate.id }) === modelKey(model),
-        );
+        const available = catalogModel(settings.models, model);
         assert(
           available !== undefined,
           `shortlist model ${modelName(model)} is missing from the catalog`,

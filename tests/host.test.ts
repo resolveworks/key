@@ -106,6 +106,7 @@ describe("host", () => {
     const routes = body.split("\n").map((line) => line.trim().split(/\s+/).slice(0, 2).join(" "));
     expect(routes).toContain("GET /api/conversations");
     expect(routes).toContain("POST /api/run");
+    expect(routes).toContain("POST /api/conversations/:id/thinking");
     expect(routes).not.toContain("POST /api/cwd");
   });
 
@@ -152,6 +153,11 @@ describe("host", () => {
       "deepseek/deepseek-flash",
       "deepseek/deepseek-chat",
       "deepseek/deepseek-plain",
+    ]);
+    expect(models.map(({ thinkingLevels }) => thinkingLevels)).toEqual([
+      ["off", "minimal", "low", "medium", "high"],
+      ["off", "minimal", "low", "medium", "high"],
+      ["off"],
     ]);
   });
 
@@ -384,6 +390,65 @@ describe("host", () => {
     const next = await runId("next");
     await answered(next, "next");
     expect((await agentOf(next))?.model).toEqual(plain);
+  });
+
+  test("changing thinking updates the live transcript and next request, not the defaults", async () => {
+    await setThinking("root", "medium");
+    const id = await startRun("hello");
+    await answered(id, "hello");
+    const transcript = await openTranscript(id);
+    try {
+      expect(present(await transcript.next()).snapshot.view.docs["pi.agent"]).toMatchObject({
+        model: flash,
+        thinkingLevel: "medium",
+      });
+      expect((await changeThinking(id, flash, "low")).status).toBe(202);
+      const { view } = await transcript.until(
+        ({ view }) => view.docs["pi.agent"]?.thinkingLevel === "low",
+      );
+      expect(view.docs["pi.agent"]).toMatchObject({ model: flash });
+    } finally {
+      await transcript.close();
+    }
+
+    const next: FauxResponseStep = (_request, options) =>
+      fauxAssistantMessage(`${options?.reasoning}`);
+    faux.setResponses([next, next]);
+    await host.continue(id, "keep going");
+    await answered(id, "low");
+    const fresh = await runId("new conversation");
+    await answered(fresh, "medium");
+    expect(await (await app.request("/api/thinking")).json()).toEqual({
+      defaults: { root: "medium", worker: "high", researcher: "high" },
+    });
+    expect((await getModels()).selections.root).toEqual({ default: flash, scope: [flash] });
+  });
+
+  test("a conversation refuses invalid levels, unsupported levels, and stale model choices", async () => {
+    const id = await startRun("hello");
+    await answered(id, "hello");
+
+    const invalid = await changeThinking(id, flash, "loud");
+    expect(invalid.status).toBe(500);
+    expect(await invalid.text()).toContain("/level");
+    const unsupported = await changeThinking(id, flash, "xhigh");
+    expect(unsupported.status).toBe(500);
+    expect(await unsupported.text()).toContain(
+      "deepseek/deepseek-flash does not support thinking level xhigh",
+    );
+
+    expect((await changeThinking(id, flash, "off")).status).toBe(202);
+    expect((await switchModel(id, chat)).status).toBe(200);
+    const stale = await changeThinking(id, flash, "low");
+    expect(stale.status).toBe(500);
+    expect(await stale.text()).toContain(
+      "now uses deepseek/deepseek-chat, not deepseek/deepseek-flash",
+    );
+    expect(await agentOf(id)).toMatchObject({ model: chat, thinkingLevel: "high" });
+
+    expect((await switchModel(id, plain)).status).toBe(200);
+    expect((await changeThinking(id, plain, "low")).status).toBe(500);
+    expect(await agentOf(id)).toMatchObject({ model: plain, thinkingLevel: "off" });
   });
 
   test("a target's scope and default are set independently, in either order", async () => {
@@ -638,7 +703,7 @@ describe("host", () => {
     expect(second).toBe("deepseek-chat");
   });
 
-  test("a conversation's model and its target's shortlist survive a restart", async () => {
+  test("conversation settings and the model shortlist survive a restart", async () => {
     const storage = new ReopenableStorage();
     const setup = hostSetup(faux, storage);
     faux.setResponses([fauxAssistantMessage("hello")]);
@@ -649,11 +714,12 @@ describe("host", () => {
     const id = await first.run(cwd, "hello");
     await settled(first, id);
     await first.setConversationModel(id, chat);
+    await first.setConversationThinking(id, chat, "low");
     await first.close();
     storage.reopen();
 
     const second = await openHost(setup, { defaults: false });
-    expect(await second.conversationModels(id)).toEqual({ role: "root", model: chat });
+    expect(await agentOf(id, second)).toMatchObject({ model: chat, thinkingLevel: "low" });
     expect((await getModels(second.app)).selections.root).toEqual({
       scope: [flash, chat, plain],
       default: flash,
@@ -1937,6 +2003,15 @@ describe("host", () => {
     });
   }
 
+  /** Change thinking for the model shown in the picker. */
+  async function changeThinking(id: number, model: ModelRef, level: string): Promise<Response> {
+    return app.request(`/api/conversations/${id}/thinking`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, level }),
+    });
+  }
+
   /** Step one conversation through its target's shortlist. */
   async function cycleModel(id: number, direction: "forward" | "backward"): Promise<Response> {
     return app.request(`/api/conversations/${id}/model/cycle`, {
@@ -1958,8 +2033,8 @@ describe("host", () => {
   }
 
   /** One conversation's agent doc, read the way the transcript stream reads it. */
-  async function agentOf(id: number): Promise<AgentState | undefined> {
-    const watch = await host.watch(id);
+  async function agentOf(id: number, target = host): Promise<AgentState | undefined> {
+    const watch = await target.watch(id);
     if (watch === undefined) throw new Error(`no conversation #${id}`);
     const agent = watch.value.docs["pi.agent"] as AgentState | undefined;
     await watch.stop();

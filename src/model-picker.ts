@@ -10,18 +10,17 @@ import {
   type ModelTarget,
   modelKey,
   modelName,
+  modelRef,
   modelTargetLabel,
 } from "./models.ts";
 import { TabPicker } from "./role-picker.ts";
 import { style } from "./theme.ts";
 
-const ref = (model: ModelInfo): ModelRef => ({ provider: model.provider, modelId: model.id });
-
 const searchText = ({ provider, id, name }: ModelInfo): string => `${provider}/${id} ${name}`;
 
 const label = (model: ModelInfo): string => {
   const name = model.name === "" || model.name === model.id ? "" : ` (${model.name})`;
-  return `${modelName(ref(model))}${name}`;
+  return `${modelName(modelRef(model))}${name}`;
 };
 
 const empty = (query: string): string =>
@@ -47,7 +46,7 @@ export class ModelPicker extends TabPicker<ModelTarget> {
     this.#options = options;
     this.#selections = options.selections;
     this.#list = new FilterList(tui, {
-      keyOf: (model) => modelKey(ref(model)),
+      keyOf: (model) => modelKey(modelRef(model)),
       item: (model) => ({
         label: `${label(model)}${this.#isDefault(model) ? " (default)" : ""}`,
       }),
@@ -91,7 +90,7 @@ export class ModelPicker extends TabPicker<ModelTarget> {
 
   #isDefault(model: ModelInfo): boolean {
     const saved = this.#selections[this.tab]?.default;
-    return saved !== undefined && modelKey(saved) === modelKey(ref(model));
+    return saved !== undefined && modelKey(saved) === modelKey(modelRef(model));
   }
 
   protected refresh(): void {

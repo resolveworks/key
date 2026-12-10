@@ -18,6 +18,13 @@ The terminal and the [Android client](https://github.com/resolveworks/key-androi
 use the same [host API](src/api.ts). Scripts can use it too, to start work or
 watch its progress.
 
+For an existing conversation, the Android client reads the active model's
+`thinkingLevels` from `GET /api/models` and sends `{model: {provider, modelId},
+level}` to `POST /api/conversations/:id/thinking`. The host rejects unsupported
+levels or a model that is no longer active. The change applies from the next
+model request, without changing any startup defaults. Switching models still
+uses the conversation role's thinking default for the new model.
+
 Each conversation runs in a bubblewrap sandbox. The host configuration controls
 which extra paths are mounted for agents to use. On Linux, Key hides the host's
 `/etc/ssh/ssh_config.d` inside the sandbox: OpenSSH rejects root-owned drop-ins
