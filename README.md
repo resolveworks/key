@@ -18,12 +18,21 @@ The terminal and the [Android client](https://github.com/resolveworks/key-androi
 use the same [host API](src/api.ts). Scripts can use it too, to start work or
 watch its progress.
 
-For an existing conversation, the Android client reads the active model's
-`thinkingLevels` from `GET /api/models` and sends `{model: {provider, modelId},
-level}` to `POST /api/conversations/:id/thinking`. The host rejects unsupported
-levels or a model that is no longer active. The change applies from the next
-model request, without changing any startup defaults. Switching models still
-uses the conversation role's thinking default for the new model.
+To start a conversation, send `{prompt, cwd}` to `POST /api/conversations`.
+Include `model: {provider, modelId}` to choose the model, and optionally
+`thinkingLevel` to choose one of that model’s `thinkingLevels` from
+`GET /api/models`. An explicit level requires a model and is rejected if the
+model doesn’t support it. If you omit the level, the host uses its startup
+default, clamped to what the selected model supports. The response is
+`201 Created` with `{conversation, model, thinkingLevel}` and a `Location`
+header for the transcript. The resolved configuration applies from the first
+model request without changing any host defaults.
+
+For an existing conversation, send `{model: {provider, modelId}, level}` to
+`POST /api/conversations/:id/thinking`. The host rejects unsupported levels
+or a model that is no longer active. The change applies from the next model
+request. Switching models uses the conversation role’s thinking default for
+the new model.
 
 Each conversation runs in a bubblewrap sandbox. The host configuration controls
 which extra paths are mounted for agents to use. On Linux, Key hides the host's
@@ -57,7 +66,10 @@ does not authenticate clients.
 
 In another terminal, run `key` from the directory you want to work in. Use
 `/login` to connect a model provider and `/model` to choose a model, then give
-the agent a task. If you reconnect, use `/list` to reopen the conversation.
+the agent a task. Use `/thinking` to choose a level before sending the first
+prompt, or to change it in an open transcript. Use `/thinking-defaults` for the
+startup defaults for main, worker, and researcher conversations. If you
+reconnect, use `/list` to reopen the conversation.
 
 `/scoped-models` sets the ordered shortlists for cycling, independently of
 startup defaults. Only available models appear in pickers and shortlists.

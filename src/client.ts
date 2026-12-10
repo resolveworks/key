@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type AuthType, contentText } from "@earendil-works/pi-ai";
 import {
+  type AgentState,
   ConversationTranscript,
   type ConversationView,
   type Cursor,
@@ -62,7 +63,7 @@ import {
 import { type Command, provider } from "./prompt.ts";
 import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
-import { ThinkingPicker } from "./thinking-picker.ts";
+import { ThinkingLevelPicker, ThinkingPicker } from "./thinking-picker.ts";
 import { transcript } from "./trajectory.ts";
 import type { TranscriptSnapshot } from "./transcript-wire.ts";
 import { forkable, forkPoint, treePicker } from "./tree.ts";
@@ -89,12 +90,15 @@ const catalogModel = (models: readonly ModelInfo[], ref?: ModelRef): ModelInfo |
     ? undefined
     : models.find(({ provider, id }) => provider === ref.provider && id === ref.modelId);
 
-/** A fresh trajectory keeps its directory and explicit configuration until `/new` resets it. */
+/** A pending level pins the model it was picked for, even when that model was the default. */
 type Fresh = {
   readonly kind: "new";
   readonly cwd: string;
-  readonly configuration?: ModelConfiguration;
+  readonly model?: ModelRef;
+  readonly thinking?: ModelConfiguration;
 };
+
+const freshModel = (fresh: Fresh): ModelRef | undefined => fresh.thinking?.model ?? fresh.model;
 
 type View = Fresh | { readonly kind: "transcript"; readonly id: number };
 
@@ -108,6 +112,7 @@ type Mode =
 type Overlay =
   | ModelPicker
   | ScopePicker
+  | ThinkingLevelPicker
   | ThinkingPicker
   | LoginPicker
   | LoginView
@@ -141,7 +146,8 @@ export async function open(
   let watchError: string | undefined;
   let stats: Stats | undefined;
   let contextTokens = 0;
-  let defaultConfiguration: ModelConfiguration | undefined;
+  let catalog: readonly ModelInfo[] = [];
+  let defaultModel: ModelRef | undefined;
   /** A failed action, shown once until the next state replaces it. */
   let notice: string | undefined;
   let transferringDraft = false;
@@ -319,7 +325,8 @@ export async function open(
     } else if (mode.view.kind === "new") {
       showPrompt();
       show([new Text(style.dim("new trajectory · type to start"), 0, 0)]);
-      footer.show(mode.view.cwd, mode.view.configuration ?? defaultConfiguration);
+      const model = catalogModel(catalog, freshModel(mode.view) ?? defaultModel);
+      footer.show(mode.view.cwd, mode.view.thinking ?? (model && configuration(model)));
     } else {
       const id = mode.view.id;
       showPrompt();
@@ -375,8 +382,8 @@ export async function open(
   const readSettings = async () => {
     const response = await call(() => client.api.models.$get());
     const settings = await response.json();
-    const model = catalogModel(settings.models, settings.selections.root?.default);
-    defaultConfiguration = model === undefined ? undefined : configuration(model);
+    catalog = settings.models;
+    defaultModel = settings.selections.root?.default;
     return settings;
   };
 
@@ -407,7 +414,7 @@ export async function open(
         back.kind === "new"
           ? {
               role: "root" as const,
-              model: back.configuration?.model ?? settings.selections.root?.default,
+              model: freshModel(back) ?? settings.selections.root?.default,
             }
           : await readConversationModels(back.id);
       const isOpen = (): boolean => mode.kind === "overlay" && mode.picker === picker;
@@ -418,7 +425,7 @@ export async function open(
         selections: settings.selections,
         onSelect: async (chosen) => {
           if (back.kind === "new") {
-            updateComposer({ ...composer, configuration: configuration(chosen) });
+            updateComposer({ ...composer, model: modelRef(chosen), thinking: undefined });
             swap(composer);
             return;
           }
@@ -438,7 +445,7 @@ export async function open(
           const model = modelRef(chosen);
           try {
             await call(() => client.api.models.default.$post({ json: { target, ...model } }));
-            if (target === "root") defaultConfiguration = configuration(chosen);
+            if (target === "root") defaultModel = model;
             picker.setDefault(target, model);
             if (isOpen()) {
               notice = undefined;
@@ -483,8 +490,58 @@ export async function open(
     });
   };
 
-  /** Thinking defaults are per role and the picker stays open after saving. */
+  /** In the composer, edit the launch choice; in a transcript, edit the active agent. */
   const showThinking = async (back: View): Promise<void> => {
+    await overlay(back, async () => {
+      const agent = view?.docs["pi.agent"] as AgentState | undefined;
+      const settings = await readSettings();
+      const ref =
+        back.kind === "new"
+          ? (freshModel(back) ?? settings.selections.root?.default)
+          : agent?.model;
+      if (ref === undefined)
+        throw new Error(
+          back.kind === "new"
+            ? "choose a model with /model first"
+            : "wait for the transcript to load",
+        );
+      const model = catalogModel(settings.models, ref);
+      if (model === undefined) throw new Error(`model ${modelName(ref)} is not available`);
+      const picker = new ThinkingLevelPicker(
+        model,
+        back.kind === "new" ? back.thinking?.thinkingLevel : agent?.thinkingLevel,
+        back.kind === "new",
+        async (level) => {
+          if (back.kind === "new") {
+            updateComposer({
+              ...composer,
+              thinking: level === undefined ? undefined : { model: ref, thinkingLevel: level },
+            });
+            swap(composer);
+            return;
+          }
+          const isOpen = () => mode.kind === "overlay" && mode.picker === picker;
+          try {
+            assert(level !== undefined);
+            await call(() =>
+              client.api.conversations[":id"].thinking.$post({
+                param: { id: String(back.id) },
+                json: { model: ref, level },
+              }),
+            );
+            if (isOpen()) swap(back);
+          } catch (error) {
+            if (isOpen()) fail(error);
+          }
+        },
+        () => swap(closeTo(back)),
+      );
+      return picker;
+    });
+  };
+
+  /** Thinking defaults are per role and the picker stays open after saving. */
+  const showThinkingDefaults = async (back: View): Promise<void> => {
     await overlay(back, async () => {
       const response = await call(() => client.api.thinking.$get());
       const { defaults } = await response.json();
@@ -496,14 +553,7 @@ export async function open(
         async (chosen, level) => {
           try {
             await call(() => client.api.thinking.$post({ json: { role: chosen, level } }));
-            const settings = await readSettings();
-            const pending = composer.configuration?.model;
-            if (pending !== undefined) {
-              const model = catalogModel(settings.models, pending);
-              if (model === undefined)
-                throw new Error(`model ${modelName(pending)} is not available`);
-              updateComposer({ ...composer, configuration: configuration(model) });
-            }
+            await readSettings();
             picker.setDefault(chosen, level);
             if (mode.kind === "overlay" && mode.picker === picker) {
               notice = undefined;
@@ -653,15 +703,18 @@ export async function open(
         );
       } else {
         const response = await call(() =>
-          client.api.run.$post({
+          client.api.conversations.$post({
             json: {
               prompt: value,
               cwd: from.cwd,
-              ...(from.configuration === undefined ? {} : { model: from.configuration.model }),
+              model: freshModel(from),
+              thinkingLevel: from.thinking?.thinkingLevel,
             },
           }),
         );
         opened = (await response.json()).conversation;
+        if (from.thinking !== undefined && composer.thinking === from.thinking)
+          updateComposer({ ...composer, thinking: undefined });
       }
       // Spent in the editor too, but only when it still shows the view that sent.
       if (nameOf(place()) === nameOf(from)) spend();
@@ -764,7 +817,16 @@ export async function open(
       "edit Main and Subagent shortlists",
       () => void showScopes(place()),
     ),
-    viewCommand("thinking", "set each role's thinking default", () => void showThinking(place())),
+    viewCommand(
+      "thinking",
+      "choose thinking for this conversation",
+      () => void showThinking(place()),
+    ),
+    viewCommand(
+      "thinking-defaults",
+      "set each role's thinking default",
+      () => void showThinkingDefaults(place()),
+    ),
     viewCommand("login", "configure a provider", () => void showLogin(place())),
     {
       name: "new",
@@ -812,15 +874,10 @@ export async function open(
         const configured = settings.selections.root;
         const model = nextInScope(
           configured?.scope ?? [],
-          composer.configuration?.model ?? configured?.default,
+          freshModel(composer) ?? configured?.default,
           direction,
         );
-        const available = catalogModel(settings.models, model);
-        assert(
-          available !== undefined,
-          `shortlist model ${modelName(model)} is missing from the catalog`,
-        );
-        updateComposer({ ...composer, configuration: configuration(available) });
+        updateComposer({ ...composer, model, thinking: undefined });
         if (mode.kind !== "view" || mode.view.kind !== "new") return;
         notice = undefined;
         render();

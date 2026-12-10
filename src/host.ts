@@ -365,8 +365,7 @@ export class Host {
         throw new Error(
           `conversation #${id} now uses ${modelName(model)}, not ${modelName(expectedModel)}`,
         );
-      if (!getSupportedThinkingLevels(this.#model(model)).includes(level))
-        throw new Error(`${modelName(model)} does not support thinking level ${level}`);
+      this.#requireThinkingLevel(model, level);
       await configure(tx, conversationId, { thinkingLevel: level });
     }, context);
   }
@@ -459,8 +458,22 @@ export class Host {
     throw new Error(`model ${modelName(ref)} is not available`);
   }
 
-  /** A model starts on the role's default, clamped to what the model supports. */
-  async #modelConfiguration(tx: Tx, model: ModelRef, role: Role): Promise<ModelConfiguration> {
+  #requireThinkingLevel(model: ModelRef, level: ModelThinkingLevel): void {
+    if (!getSupportedThinkingLevels(this.#model(model)).includes(level))
+      throw new Error(`${modelName(model)} does not support thinking level ${level}`);
+  }
+
+  /** A requested level must be supported. Only role defaults are clamped. */
+  async #modelConfiguration(
+    tx: Tx,
+    model: ModelRef,
+    role: Role,
+    thinkingLevel?: ModelThinkingLevel,
+  ): Promise<ModelConfiguration> {
+    if (thinkingLevel !== undefined) {
+      this.#requireThinkingLevel(model, thinkingLevel);
+      return { model: { ...model }, thinkingLevel };
+    }
     const level = (await tx.doc(ThinkingDefaultsDoc))[role] ?? DEFAULT_THINKING_LEVEL;
     return { model: { ...model }, thinkingLevel: clampThinkingLevel(this.#model(model), level) };
   }
@@ -498,24 +511,32 @@ export class Host {
     return provider.getSuggestions([text], 0, text.length, { signal, force });
   }
 
-  /** Start a root conversation in a host directory, using the explicit model or the main default. */
-  async run(cwd: string, prompt: string, choice?: { readonly model?: ModelRef }): Promise<number> {
-    cwd = hostPath(cwd);
+  /** Commit the initial agent before admitting its first prompt. */
+  async createConversation(input: {
+    readonly cwd: string;
+    readonly prompt: string;
+    readonly model?: ModelRef;
+    readonly thinkingLevel?: ModelThinkingLevel;
+  }): Promise<{ conversation: ConversationId } & ModelConfiguration> {
+    const { model: requested, thinkingLevel, prompt } = input;
+    if (thinkingLevel !== undefined && requested === undefined)
+      throw new Error("thinkingLevel requires a model");
+    const cwd = hostPath(input.cwd);
     if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
     const catalog = await this.#catalog();
-    const id = await this.#harness.commit(async (tx) => {
+    if (requested !== undefined) this.#requireAvailable(catalog, requested);
+    const created = await this.#harness.commit(async (tx) => {
       const model =
-        choice?.model ??
+        requested ??
         modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
-      if (choice?.model !== undefined) this.#requireAvailable(catalog, model);
-      const configuration = await this.#modelConfiguration(tx, model, "root");
-      const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await configure(tx, created.id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
-      return created.id;
+      const configuration = await this.#modelConfiguration(tx, model, "root", thinkingLevel);
+      const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
+      return { conversation: id, ...configuration };
     }, context);
-    const conversation = await this.#conversation(id);
-    await conversation.submit({ type: "input", content: prompt, whenBusy: "steer" }, context);
-    return id;
+    const conversation = await this.#conversation(created.conversation);
+    await conversation.submit({ type: "input", content: prompt }, context);
+    return created;
   }
 
   /** Fork a conversation at an entry: an independent root that inherits the history up to and

@@ -6,7 +6,7 @@ import type { Role } from "./models.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** What each target runs at until `/thinking` says otherwise; a model without thinking clamps
+/** What each target runs at until `/thinking-defaults` says otherwise; a model without thinking clamps
  * it to `off`. */
 export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "high";
 

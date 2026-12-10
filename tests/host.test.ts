@@ -105,15 +105,17 @@ describe("host", () => {
     const body = await response.text();
     const routes = body.split("\n").map((line) => line.trim().split(/\s+/).slice(0, 2).join(" "));
     expect(routes).toContain("GET /api/conversations");
-    expect(routes).toContain("POST /api/run");
+    expect(routes).toContain("POST /api/conversations");
+    expect(routes).not.toContain("POST /api/run");
     expect(routes).toContain("POST /api/conversations/:id/thinking");
     expect(routes).not.toContain("POST /api/cwd");
   });
 
-  test("an unknown path is not found", async () => {
+  test("an unknown path is not found, including the removed run endpoint", async () => {
     const response = await app.request("/nothing/here");
     expect(response.status).toBe(404);
     expect(await response.text()).toBe("not found");
+    expect((await app.request("/api/run", { method: "POST" })).status).toBe(404);
   });
 
   test("an unknown transcript is not found", async () => {
@@ -124,7 +126,7 @@ describe("host", () => {
 
   test("starting in a missing directory or a file fails without creating a conversation", async () => {
     const run = (cwd: string) =>
-      app.request("/api/run", {
+      app.request("/api/conversations", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ prompt: "hello", cwd }),
@@ -161,7 +163,7 @@ describe("host", () => {
     ]);
   });
 
-  test("each role has an independent thinking default, high until /thinking sets it", async () => {
+  test("each role has an independent thinking default, high until /thinking-defaults sets it", async () => {
     expect(await (await app.request("/api/thinking")).json()).toEqual({
       defaults: { root: "high", worker: "high", researcher: "high" },
     });
@@ -184,9 +186,12 @@ describe("host", () => {
       ]);
       for (const model of models) {
         faux.setResponses([fauxAssistantMessage("hello")]);
-        const id = await host.run(cwd, "hello", {
+        const { conversation: id, thinkingLevel } = await host.createConversation({
+          cwd,
+          prompt: "hello",
           model: { provider: model.provider, modelId: model.id },
         });
+        expect(thinkingLevel).toBe(model.thinkingLevel);
         expect((await agentOf(id))?.thinkingLevel).toBe(model.thinkingLevel);
         await answered(id, "hello");
       }
@@ -359,12 +364,16 @@ describe("host", () => {
 
     // A shortlist alone is not a default: only starting without an explicit model needs one.
     await local.editModelScope("root", scopeEdit([], [flash]));
-    await expect(local.run(cwd, "say hello")).rejects.toThrow(
+    await expect(local.createConversation({ cwd, prompt: "say hello" })).rejects.toThrow(
       "no model for root: set one with /model",
     );
 
     // An explicit available model starts on it without needing or saving a default.
-    const explicit = await local.run(cwd, "say hello", { model: chat });
+    const { conversation: explicit } = await local.createConversation({
+      cwd,
+      prompt: "say hello",
+      model: chat,
+    });
     expect(await local.conversationModels(explicit)).toEqual({ role: "root", model: chat });
     expect(await local.cycleConversationModel(explicit, "forward")).toMatchObject({ model: flash });
     expect((await getModels(local.app)).selections).toEqual({ root: { scope: [flash] } });
@@ -616,7 +625,11 @@ describe("host", () => {
     const pinned = await runId("hello from other");
     await answered(pinned, "hello");
     faux.setResponses([fauxAssistantMessage("hello")]);
-    const cycling = await host.run(cwd, "hello from flash", { model: flash });
+    const { conversation: cycling } = await host.createConversation({
+      cwd,
+      prompt: "hello from flash",
+      model: flash,
+    });
     await answered(cycling, "hello");
 
     connected = false;
@@ -624,7 +637,9 @@ describe("host", () => {
     expect(disconnected.models.some(({ provider }) => provider === "other")).toBe(false);
     expect(disconnected.selections.root).toEqual({ scope: [flash, chat, plain] });
     expect(await conversationModelsOf(pinned)).toEqual({ role: "root", model: preferred });
-    await expect(host.run(cwd, "no fallback")).rejects.toThrow("no model for root");
+    await expect(host.createConversation({ cwd, prompt: "no fallback" })).rejects.toThrow(
+      "no model for root",
+    );
     expect(await (await cycleModel(cycling, "forward")).json()).toMatchObject({ model: chat });
     expect(await (await cycleModel(cycling, "backward")).json()).toMatchObject({ model: flash });
 
@@ -711,7 +726,7 @@ describe("host", () => {
     first.resume();
     await first.editModelScope("root", scopeEdit([flash], [flash, chat, plain]));
     await first.setModelDefault("root", flash);
-    const id = await first.run(cwd, "hello");
+    const { conversation: id } = await first.createConversation({ cwd, prompt: "hello" });
     await settled(first, id);
     await first.setConversationModel(id, chat);
     await first.setConversationThinking(id, chat, "low");
@@ -764,24 +779,72 @@ describe("host", () => {
   test("a run may start on an explicit model outside the root shortlist without saving a default", async () => {
     await setModels("root", [flash], flash);
     faux.setResponses([fauxAssistantMessage("pending")]);
-    const response = await app.request("/api/run", {
+    const response = await app.request("/api/conversations", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt: "pending", cwd, model: chat }),
     });
-    expect(response.status).toBe(202);
-    const { conversation: id } = (await response.json()) as { conversation: number };
+    expect(response.status).toBe(201);
+    const created = (await response.json()) as { conversation: number };
+    const id = created.conversation;
+    expect(response.headers.get("location")).toBe(`/api/conversations/${id}`);
+    expect(created).toEqual({ conversation: id, model: chat, thinkingLevel: "high" });
     await answered(id, "pending");
 
     expect(await conversationModelsOf(id)).toEqual({ role: "root", model: chat });
     expect((await getModels()).selections.root).toEqual({ scope: [flash], default: flash });
   });
 
+  test("an explicit thinking level applies from the first request and only to that conversation", async () => {
+    await setThinking("root", "medium");
+    const reportLevel =
+      (turn: string): FauxResponseStep =>
+      (_request, options) =>
+        fauxAssistantMessage(`${turn}: ${options?.reasoning ?? "off"}`);
+    faux.setResponses([reportLevel("first"), reportLevel("second"), reportLevel("fresh")]);
+
+    const response = await run("first message", { model: chat, thinkingLevel: "low" });
+    expect(response.status).toBe(201);
+    const { conversation: id } = (await response.json()) as { conversation: number };
+    await answered(id, "first: low");
+    await host.continue(id, "still low?");
+    await answered(id, "second: low");
+
+    const next = await run("use defaults");
+    const { conversation: fresh } = (await next.json()) as { conversation: number };
+    expect(next.status).toBe(201);
+    await answered(fresh, "fresh: medium");
+    expect(await agentOf(fresh)).toMatchObject({ model: flash, thinkingLevel: "medium" });
+    expect(await host.thinkingDefaults()).toEqual({
+      root: "medium",
+      worker: "high",
+      researcher: "high",
+    });
+  });
+
+  test("invalid or unsupported startup thinking fails before creating a conversation", async () => {
+    const invalid = await run("refused", { model: flash, thinkingLevel: "loud" });
+    expect(invalid.status).toBe(500);
+    expect(await invalid.text()).toContain("/thinkingLevel");
+
+    const unbound = await run("refused", { thinkingLevel: "low" });
+    expect(unbound.status).toBe(500);
+    expect(await unbound.text()).toContain("thinkingLevel requires a model");
+
+    const unsupported = await run("refused", { model: plain, thinkingLevel: "low" });
+    expect(unsupported.status).toBe(500);
+    expect(await unsupported.text()).toContain(
+      "deepseek/deepseek-plain does not support thinking level low",
+    );
+    expect(host.summaries).toEqual([]);
+    expect(faux.state.callCount).toBe(0);
+  });
+
   test("a refused explicit model creates no conversation and leaves model selections unchanged", async () => {
     await setModels("root", [flash], flash);
     const saved = (await getModels()).selections;
     const choose = (model: ModelRef) =>
-      app.request("/api/run", {
+      app.request("/api/conversations", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ prompt: "refused", cwd, model }),
@@ -803,7 +866,7 @@ describe("host", () => {
   });
 
   test("an empty prompt is rejected", async () => {
-    const run = await app.request("/api/run", {
+    const run = await app.request("/api/conversations", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt: "  \n\t", cwd: "/key/repo" }),
@@ -821,7 +884,7 @@ describe("host", () => {
   });
 
   test("a run without a cwd is rejected", async () => {
-    const response = await app.request("/api/run", {
+    const response = await app.request("/api/conversations", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt: "say hello", cwd: "" }),
@@ -831,7 +894,7 @@ describe("host", () => {
   });
 
   test("a run that omits its cwd is rejected at that field", async () => {
-    const response = await app.request("/api/run", {
+    const response = await app.request("/api/conversations", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt: "hi" }),
@@ -876,7 +939,7 @@ describe("host", () => {
     faux.setResponses([fauxAssistantMessage("hello")]);
     const first = await openHost(setup);
     first.resume();
-    const id = await first.run(cwd, "say hello");
+    const { conversation: id } = await first.createConversation({ cwd, prompt: "say hello" });
     await settled(first, id);
     await first.close();
     storage.reopen();
@@ -967,7 +1030,7 @@ describe("host", () => {
     faux.setResponses([hung.step]);
     const first = await openHost(setup);
     first.resume();
-    const id = await first.run(cwd, "say hello");
+    const { conversation: id } = await first.createConversation({ cwd, prompt: "say hello" });
     await hung.reached;
     await first.close();
     storage.reopen();
@@ -1911,28 +1974,31 @@ describe("host", () => {
   }
 
   /** Start a conversation from a prompt, as a client does: the prompt and its directory. */
-  async function run(prompt: string): Promise<Response> {
-    return app.request("/api/run", {
+  async function run(
+    prompt: string,
+    choice?: { model?: ModelRef; thinkingLevel?: string },
+  ): Promise<Response> {
+    return app.request("/api/conversations", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt, cwd: cwd }),
+      body: JSON.stringify({ prompt, cwd, ...choice }),
     });
   }
 
-  /** Start a conversation from a prompt, then return the id the run endpoint answered. */
+  /** Start a conversation from a prompt, then return the created conversation's ID. */
   async function runId(prompt: string): Promise<number> {
     const { conversation } = (await (await run(prompt)).json()) as { conversation: number };
     return conversation;
   }
 
-  /** Start a conversation from a prompt: the ID the run endpoint answers. */
+  /** Start a conversation from a prompt: the ID the creation endpoint returns. */
   async function startRun(prompt: string): Promise<number> {
     faux.setResponses([fauxAssistantMessage("hello")]);
     const { conversation } = (await (await run(prompt)).json()) as { conversation: number };
     return conversation;
   }
 
-  /** Set one role's thinking level, as `/thinking` does. */
+  /** Set one role's thinking level, as `/thinking-defaults` does. */
   async function setThinking(role: string, level: string): Promise<Response> {
     return await app.request("/api/thinking", {
       method: "POST",

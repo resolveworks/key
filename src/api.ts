@@ -27,11 +27,14 @@ const Prompt = str({ pattern: "\\S" });
 
 const ModelRefInput = obj({ provider: str({ minLength: 1 }), modelId: str({ minLength: 1 }) });
 
-const RunInput = compile(
+const ThinkingLevelInput = oneOf(THINKING_LEVELS);
+
+const ConversationInput = compile(
   obj({
     prompt: Prompt,
     cwd: str({ minLength: 1 }),
     model: opt(ModelRefInput),
+    thinkingLevel: opt(ThinkingLevelInput),
   }),
 );
 
@@ -68,8 +71,6 @@ const ConversationModelInput = compile(ModelRefInput);
 
 const CycleInput = compile(obj({ direction: oneOf(["forward", "backward"]) }));
 
-const ThinkingLevelInput = oneOf(THINKING_LEVELS);
-
 const ThinkingInput = compile(obj({ role: RoleInput, level: ThinkingLevelInput }));
 
 const ConversationThinkingInput = compile(obj({ model: ModelRefInput, level: ThinkingLevelInput }));
@@ -94,9 +95,10 @@ const EntriesQuery = compile(
 const index = `key host
 
   GET  /api/conversations              transcripts, then changes (SSE)
+  POST /api/conversations              {prompt, cwd, model?, thinkingLevel?}: create and start a conversation
+                                        thinkingLevel requires model; returns {conversation, model, thinkingLevel}
   GET  /api/conversations/:id          one transcript window, then Chord deltas (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
-  POST /api/run                        {prompt, cwd, model?} → {conversation}: start a conversation
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: message a conversation
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
@@ -140,6 +142,15 @@ export function api(host: Host) {
           stream.onAbort(() => stop());
           while (!stream.aborted) await stream.sleep(1000); // keepalive, and the exit on disconnect
         }),
+      )
+      .post(
+        "/api/conversations",
+        validator("json", (body) => accept(ConversationInput.validate(body))),
+        async (c) => {
+          const created = await host.createConversation(c.req.valid("json"));
+          c.header("Location", `/api/conversations/${created.conversation}`);
+          return c.json(created, 201);
+        },
       )
       .get(
         "/api/conversations/:id/entries",
@@ -237,15 +248,6 @@ export function api(host: Host) {
             Number(c.req.param("id")),
             at as EntryId | undefined,
           );
-          return c.json({ conversation }, 202);
-        },
-      )
-      .post(
-        "/api/run",
-        validator("json", (body) => accept(RunInput.validate(body))),
-        async (c) => {
-          const { prompt, cwd, model } = c.req.valid("json");
-          const conversation = await host.run(cwd, prompt, { model });
           return c.json({ conversation }, 202);
         },
       )

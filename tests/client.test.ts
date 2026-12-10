@@ -362,6 +362,14 @@ class Fixture {
       return c.json({ model: conversation.model, thinkingLevel: conversation.thinkingLevel });
     });
 
+    this.app.post("/api/conversations/:id/thinking", async (c) => {
+      const id = Number(c.req.param("id"));
+      const { level } = await c.req.json<{ level: ModelThinkingLevel }>();
+      this.conversation(id).thinkingLevel = level;
+      this.#broadcast(id);
+      return c.body(null, 202);
+    });
+
     this.app.post("/api/conversations/:id/model/cycle", async (c) => {
       const id = Number(c.req.param("id"));
       const body = await c.req.json<{ readonly direction: "forward" | "backward" }>();
@@ -402,25 +410,29 @@ class Fixture {
       return c.body(null, 202);
     });
 
-    this.app.post("/api/run", async (c) => {
+    this.app.post("/api/conversations", async (c) => {
       if (this.runError !== undefined) return c.text(this.runError, 500);
       const body = await c.req.json<{
         readonly prompt: string;
         readonly cwd: string;
         readonly model?: ModelRef;
+        readonly thinkingLevel?: ModelThinkingLevel;
       }>();
       const id = this.#nextId++;
       const root = this.selections.root;
       const model = body.model ?? root?.default;
       if (model === undefined) return c.text("Error: no model for root", 500);
+      const thinkingLevel =
+        body.thinkingLevel ?? (model.modelId === "plain" ? "off" : this.thinking.root);
       this.conversations.set(id, {
         id,
         role: "root",
         model: { ...model },
-        thinkingLevel: model.modelId === "plain" ? "off" : this.thinking.root,
+        thinkingLevel,
         cwd: body.cwd,
       });
-      return c.json({ conversation: id }, 202);
+      c.header("Location", `/api/conversations/${id}`);
+      return c.json({ conversation: id, model, thinkingLevel }, 201);
     });
 
     this.app.post("/api/conversations/:id/messages", async (c) => {
@@ -764,12 +776,12 @@ test("/new accepts a quoted host completion and a failed launch leaves the promp
     await press(terminal, "\r");
     await until(() => screen().includes("/key/my project"), "the retargeted composer");
     expect(fixture.requestsTo("POST", "/api/cwd")).toEqual([]);
-    expect(fixture.requestsTo("POST", "/api/run")).toEqual([]);
+    expect(fixture.requestsTo("POST", "/api/conversations")).toEqual([]);
 
     await press(terminal, "keep this draft");
     await press(terminal, "\r");
     await until(() => screen().includes(runError), "the run error");
-    const [run] = fixture.requestsTo("POST", "/api/run");
+    const [run] = fixture.requestsTo("POST", "/api/conversations");
     expect(JSON.parse(run.body)).toEqual({ prompt: "keep this draft", cwd: "/key/my project" });
     expect(screen()).toContain("keep this draft");
   } finally {
@@ -1278,8 +1290,11 @@ describe("current model", () => {
       await until(() => screen().includes("new trajectory · type to start"), "the launch cwd");
       await press(terminal, "next run");
       await press(terminal, "\r");
-      await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the fresh run");
-      expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toEqual({
+      await until(
+        () => fixture.requestsTo("POST", "/api/conversations").length === 1,
+        "the fresh run",
+      );
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[0])).toEqual({
         prompt: "next run",
         cwd: project,
         model: chat,
@@ -1290,13 +1305,13 @@ describe("current model", () => {
     }
   });
 
-  test("thinking changes update a fresh composer's footer before and after choosing a model", async () => {
+  test("thinking defaults update a fresh composer's footer before and after choosing a model", async () => {
     const fixture = new Fixture();
     await fixture.start();
     const { terminal, session, screen } = await launch(fixture);
     try {
       await until(() => modelShown(screen(), "flash • high"), "the initial configuration");
-      await press(terminal, "/thinking");
+      await press(terminal, "/thinking-defaults");
       await press(terminal, "\r");
       await until(() => screen().includes("default high"), "the main thinking default");
       await press(terminal, "\x1b[A");
@@ -1314,7 +1329,7 @@ describe("current model", () => {
       await press(terminal, "\x1b[B");
       await press(terminal, "\r");
       await until(() => modelShown(screen(), "chat • medium"), "the explicit model configuration");
-      await press(terminal, "/thinking");
+      await press(terminal, "/thinking-defaults");
       await press(terminal, "\r");
       await until(() => screen().includes("default medium"), "the thinking menu");
       await press(terminal, "\x1b[A");
@@ -1325,7 +1340,7 @@ describe("current model", () => {
         () => modelShown(screen(), "chat • low"),
         "the explicit model's new thinking level",
       );
-      expect(fixture.requestsTo("POST", "/api/run")).toEqual([]);
+      expect(fixture.requestsTo("POST", "/api/conversations")).toEqual([]);
 
       await press(terminal, "hello");
       await press(terminal, "\r");
@@ -1335,6 +1350,81 @@ describe("current model", () => {
       );
       await until(() => screen().includes("○"), "the new transcript");
       expect(fixture.conversation(2).thinkingLevel).toBe("low");
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[0])).toEqual({
+        cwd: project,
+        prompt: "hello",
+        model: chat,
+      });
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a fresh /thinking pins the model and sends its selected level with the first prompt", async () => {
+    const fixture = new Fixture();
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("thinking deepseek/flash"), "the pending model's levels");
+      expect(screen()).toContain("host default (high)");
+      expect(screen()).not.toContain("extra-high reasoning");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\r");
+      await until(() => modelShown(screen(), "flash • thinking off"), "the pending override");
+      expect(fixture.requestsTo("POST", "/api/conversations")).toEqual([]);
+      expect(fixture.requestsTo("POST", "/api/thinking")).toEqual([]);
+
+      // Another client changes the default after the pick.
+      fixture.selections.root = stored([flash, chat], chat);
+      await press(terminal, "hello");
+      await press(terminal, "\r");
+      await until(() => screen().includes("○"), "the new transcript");
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[0])).toEqual({
+        cwd: project,
+        prompt: "hello",
+        model: flash,
+        thinkingLevel: "off",
+      });
+      expect(fixture.conversation(2).thinkingLevel).toBe("off");
+
+      await press(terminal, `/new ${project}`);
+      await press(terminal, "\r");
+      await until(() => screen().includes("new trajectory · type to start"), "the fresh composer");
+      await press(terminal, "another conversation");
+      await press(terminal, "\r");
+      await until(() => modelShown(screen(), "chat • high"), "a conversation using the defaults");
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[1])).toEqual({
+        cwd: project,
+        prompt: "another conversation",
+      });
+    } finally {
+      session.close();
+      await fixture.close();
+    }
+  });
+
+  test("a transcript's /thinking changes only its active model's level", async () => {
+    const fixture = new Fixture();
+    await fixture.start();
+    const { terminal, session, screen } = await launch(fixture);
+    try {
+      await openTranscript(terminal, screen);
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("thinking deepseek/flash"), "the transcript's levels");
+      expect(screen()).not.toContain("host default");
+      await press(terminal, "\x1b[A");
+      await press(terminal, "\r");
+      await until(() => modelShown(screen(), "flash • medium"), "the updated transcript footer");
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations/1/thinking")[0])).toEqual({
+        model: flash,
+        level: "medium",
+      });
+      expect(fixture.requestsTo("POST", "/api/thinking")).toEqual([]);
+      expect(fixture.thinking.root).toBe("high");
     } finally {
       session.close();
       await fixture.close();
@@ -1347,10 +1437,25 @@ describe("current model", () => {
     const { terminal, session, screen } = await launch(fixture);
     try {
       await until(() => modelShown(screen(), "plain • thinking off"), "the non-reasoning default");
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("thinking deepseek/plain"), "the plain model's picker");
+      expect(screen()).not.toContain("light reasoning");
+      await press(terminal, "\x1b[B");
+      await press(terminal, "\r"); // choose off explicitly
+      await press(terminal, "/thinking");
+      await press(terminal, "\r");
+      await until(() => screen().includes("thinking deepseek/plain"), "the pinned off level");
+      await press(terminal, "\x1b[A");
+      await press(terminal, "\r"); // choose the host default instead
       await press(terminal, "hello");
       await press(terminal, "\r");
       await until(() => screen().includes("○"), "the new transcript");
       expect(modelShown(screen(), "plain • thinking off")).toBe(true);
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[0])).toEqual({
+        cwd: project,
+        prompt: "hello",
+      });
     } finally {
       session.close();
       await fixture.close();
@@ -1413,8 +1518,11 @@ describe("current model", () => {
       await until(() => screen().includes("new trajectory · type to start"), "the launch cwd");
       await press(terminal, "solo");
       await press(terminal, "\r");
-      await until(() => fixture.requestsTo("POST", "/api/run").length === 1, "the one-model run");
-      expect(parsed(fixture.requestsTo("POST", "/api/run")[0])).toMatchObject({
+      await until(
+        () => fixture.requestsTo("POST", "/api/conversations").length === 1,
+        "the one-model run",
+      );
+      expect(parsed(fixture.requestsTo("POST", "/api/conversations")[0])).toMatchObject({
         prompt: "solo",
         model: flash,
       });

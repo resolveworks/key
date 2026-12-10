@@ -1,13 +1,20 @@
-// Every thinking level, with independent defaults for each conversation role.
+// A model's supported levels, and the independent defaults for each conversation role.
 
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { SelectList, type SelectListLayoutOptions, type TUI } from "@earendil-works/pi-tui";
-import { ROLES, type Role, roleLabel } from "./models.ts";
+import {
+  Container,
+  type SelectItem,
+  SelectList,
+  Spacer,
+  Text,
+  type TUI,
+} from "@earendil-works/pi-tui";
+import { type ModelInfo, modelName, modelRef, ROLES, type Role, roleLabel } from "./models.ts";
 import { TabPicker } from "./role-picker.ts";
 import { selectTheme, style } from "./theme.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVELS, type ThinkingDefaults } from "./thinking.ts";
 
-const LAYOUT: SelectListLayoutOptions = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 32 };
+const LAYOUT = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 32 };
 
 const descriptions: Record<ModelThinkingLevel, string> = {
   off: "no reasoning",
@@ -19,14 +26,54 @@ const descriptions: Record<ModelThinkingLevel, string> = {
   max: "maximum reasoning",
 };
 
+const levelItem = (level: ModelThinkingLevel): SelectItem => ({
+  value: level,
+  label: level,
+  description: descriptions[level],
+});
+
+export class ThinkingLevelPicker extends Container {
+  readonly capturesViewportInput = true;
+  #list: SelectList;
+
+  constructor(
+    model: ModelInfo,
+    level: ModelThinkingLevel | undefined,
+    useDefault: boolean,
+    onSelect: (level: ModelThinkingLevel | undefined) => void,
+    onCancel: () => void,
+  ) {
+    super();
+    const items = model.thinkingLevels.map(levelItem);
+    if (useDefault) {
+      items.unshift({
+        value: "default",
+        label: "default",
+        description: `host default (${model.thinkingLevel})`,
+      });
+    }
+    this.#list = new SelectList(items, items.length, selectTheme, LAYOUT);
+    const selected = items.findIndex(({ value }) => value === (level ?? "default"));
+    this.#list.setSelectedIndex(Math.max(0, selected));
+    this.#list.onSelect = ({ value }) =>
+      onSelect(model.thinkingLevels.find((level) => level === value));
+    this.#list.onCancel = onCancel;
+    this.addChild(new Spacer(1));
+    const title = `${style.muted("thinking")} ${style.accent(modelName(modelRef(model)))}`;
+    this.addChild(new Text(title, 0, 0));
+    this.addChild(this.#list);
+    this.addChild(new Text(style.muted("enter chooses · esc closes"), 0, 0));
+  }
+
+  handleInput(data: string): void {
+    this.#list.handleInput(data);
+  }
+}
+
 export class ThinkingPicker extends TabPicker<Role> {
   #defaults: ThinkingDefaults;
   #list = new SelectList(
-    THINKING_LEVELS.map((level) => ({
-      value: level,
-      label: level,
-      description: descriptions[level],
-    })),
+    THINKING_LEVELS.map(levelItem),
     THINKING_LEVELS.length,
     selectTheme,
     LAYOUT,
