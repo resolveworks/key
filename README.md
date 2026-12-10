@@ -28,6 +28,14 @@ default, clamped to what the selected model supports. The response is
 header for the transcript. The resolved configuration applies from the first
 model request without changing any host defaults.
 
+The conversation summary stream (`GET /api/conversations`) reports `streaming`
+for running work and `attention` for results awaiting acknowledgment. Its
+`inRing` flag selects top-level conversations that are running or awaiting
+acknowledgment, in list order. A bodyless `POST /api/conversations/:id/ack`
+acknowledges results through that point without starting a run. Answers and
+unexpected failures require acknowledgment; explicit aborts and delegated
+runs do not. Opening or replying to a conversation does not acknowledge it.
+
 For an existing conversation, send `{model: {provider, modelId}, level}` to
 `POST /api/conversations/:id/thinking`. The host rejects unsupported levels
 or a model that is no longer active. The change applies from the next model
@@ -70,6 +78,11 @@ the agent a task. Use `/thinking` to choose a level before sending the first
 prompt, or to change it in an open transcript. Use `/thinking-defaults` for the
 startup defaults for main, worker, and researcher conversations. If you
 reconnect, use `/list` to reopen the conversation.
+
+Use Ctrl+Y and Ctrl+O to cycle forward and backward through the attention ring,
+including any draft in the new-conversation composer. A running conversation
+shows `●`; a finished result waiting for acknowledgment shows `!`. Use `/ack`
+in an open conversation to acknowledge it without leaving the transcript.
 
 `/scoped-models` sets the ordered shortlists for cycling, independently of
 startup defaults. Only available models appear in pickers and shortlists.

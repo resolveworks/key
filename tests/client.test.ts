@@ -799,7 +799,9 @@ test("a run stays in the ring until /ack, which posts no body and leaves the vie
     await press(terminal, "/ack");
     await press(terminal, "\r");
     await until(() => fixture.requestsTo("POST", path).length === 1, "the acknowledgment request");
-    expect(fixture.requestsTo("POST", path)).toEqual([{ method: "POST", path, search: "", body: "" }]);
+    expect(fixture.requestsTo("POST", path)).toEqual([
+      { method: "POST", path, search: "", body: "" },
+    ]);
     expect(screen()).toBe(before);
 
     await press(terminal, "\x0c");

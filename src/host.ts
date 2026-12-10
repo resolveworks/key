@@ -22,7 +22,7 @@ import {
   type Cursor,
   configure,
   createRegistry,
-  defineDoc,
+  defineEntry,
   type EntryId,
   type EntryQuery,
   type EntryRecord,
@@ -33,7 +33,6 @@ import {
   LiveDoc,
   type ModelRef,
   type Page,
-  type RunFailureReason,
   type SessionDocToken,
   type Storage,
   type Tx,
@@ -79,17 +78,8 @@ import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } fr
 const context = BACKGROUND_CONTEXT;
 const SCAN_PAGE_SIZE = 256;
 
-/** The conversations whose current stop has been looked at: its transcript was opened, or already
- * open when the stop landed. A mark belongs to the stop it silenced: the root moving on retires
- * it, so the next stop flags. */
-const SeenDoc = defineDoc<{ seen: number[] }>({
-  kind: "key.seen",
-  version: 1,
-  scope: "session",
-  initial: () => ({ seen: [] }),
-  // Changed rarely and tiny: store each change as a base, never a long delta chain.
-  checkpointWhen: () => true,
-});
+// A pending input at the marker can settle after it, even when the outcome appends no entry.
+const AckEntry = defineEntry<boolean>("key.ack");
 
 /** What the host runs on, resolved before the host is constructed. */
 export type HostOptions = {
@@ -131,8 +121,10 @@ export type Summary = {
   readonly depth: number;
   /** This conversation's own run is in flight. */
   readonly streaming: boolean;
-  /** The root stopped here, the next move is the human's, and no one has looked since. */
+  /** A top-level result is awaiting acknowledgment. */
   readonly attention: boolean;
+  /** Eligible for attention-ring navigation in this list's order. */
+  readonly inRing: boolean;
 };
 
 export class Host {
@@ -141,8 +133,6 @@ export class Host {
   #server!: ServerType;
   readonly #app = api(this);
   #listeners = new Set<(summaries: readonly Summary[]) => void>();
-  /** Conversations a client currently has open, by id: a stop that lands under a watch is seen. */
-  #watchers = new Map<number, number>();
   #login?: LoginSession;
   #options: HostOptions;
   /** This host process's private tmp root: a conversation's `/tmp` lives below it, only as long as
@@ -164,23 +154,10 @@ export class Host {
     return () => this.#listeners.delete(listener);
   }
 
-  /** One conversation's live view, when the conversation exists. Attaching one is a human
-   * looking: the conversation's stop counts as seen, its mark retired. Stays counted while the
-   * view is open, so a stop that lands meanwhile is seen too. */
+  /** One conversation's live view, when the conversation exists. */
   async watch(id: number) {
     const conversation = await this.#harness.conversation(id as ConversationId, context);
-    if (conversation === undefined) return undefined;
-    this.#watchers.set(id, (this.#watchers.get(id) ?? 0) + 1);
-    const watch = await conversation.watch(context);
-    await this.#publish();
-    void watch.closed.then(() => {
-      const remaining = this.#watchers.get(id);
-      if (remaining === undefined)
-        throw new Error(`conversation #${id} was not counted as watched`);
-      if (remaining === 1) this.#watchers.delete(id);
-      else this.#watchers.set(id, remaining - 1);
-    });
-    return watch;
+    return conversation?.watch(context);
   }
 
   /** Page the raw history behind a view's bounded window. */
@@ -602,27 +579,24 @@ export class Host {
     await conversation.abort(context);
   }
 
-  /** Recompute the transcript list as one commit that also settles the seen marks it says are
-   * due, then push it to every attached client. */
+  async acknowledge(conversationId: number): Promise<void> {
+    const { id } = await this.#conversation(conversationId as ConversationId);
+    await this.#harness.commit(async (tx) => {
+      const { run } = await tx.doc(LiveDoc, id);
+      await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
+    }, context);
+    await this.#publish();
+  }
+
+  /** Recompute the transcript list, then push it to every attached client. */
   async #publish(): Promise<void> {
     const summaries = await this.#harness.commit(async (tx) => {
-      const all = async <T>(
-        scan: (cursor: Cursor | undefined) => Promise<Page<T, Cursor>>,
-      ): Promise<readonly T[]> => {
-        const items: T[] = [];
-        let cursor: Cursor | undefined;
-        for (;;) {
-          const page = await scan(cursor);
-          items.push(...page.items);
-          if (page.next === undefined) return items;
-          cursor = page.next;
-        }
-      };
       // Roots are ownerless; a child lists only when its owner is a delegation.
       // Other task-owned conversations stay durable but never list.
-      const conversations = await all((cursor) => tx.scanConversations({}, SCAN_PAGE_SIZE, cursor));
       const listed: (ContextConversation & { readonly role: Role; readonly title?: string })[] = [];
-      for (const { id, owner } of conversations) {
+      for await (const { id, owner } of scan((cursor) =>
+        tx.scanConversations({}, SCAN_PAGE_SIZE, cursor),
+      )) {
         if (owner === undefined) {
           listed.push({ id, owner, role: "root" });
           continue;
@@ -640,42 +614,21 @@ export class Host {
       // is one consistent picture. Drafts live only inside the commit.
       const detail: ListedConversation[] = [];
       for (const { id, owner, role, title } of listed) {
-        const live = await tx.doc(LiveDoc, id as ConversationId);
+        const live = await tx.doc(LiveDoc, id);
         detail.push({
           id,
           owner,
           role,
-          title: title ?? (await opening(tx, id as ConversationId)),
-          cwd: (await tx.doc(AgentDoc, id as ConversationId)).cwd,
+          title: title ?? (await opening(tx, id)),
+          cwd: (await tx.doc(AgentDoc, id)).cwd,
           streaming: live.run !== undefined,
-          failure: live.runFailure?.reason,
+          attention: role === "root" && (await awaitingAck(tx, this.#options.storage, id)),
         });
       }
-      // The settled marks are the doc: retire the stops that ended — the root moved on, so the
-      // next stop flags anew — and stand the ones a looker just witnessed.
-      const seenDoc = await tx.doc(SeenDoc);
-      const seen = new Set(seenDoc.seen);
-      let changed = false;
-      const summaries = forest(detail).map(
-        ({ id, depth, role, title, cwd, streaming, failure }) => {
-          const stoppedHere = role === "root" && !streaming && failure !== "aborted";
-          if (stoppedHere && this.#watchers.has(id) && !seen.has(id)) {
-            seen.add(id);
-            changed = true;
-          } else if (!stoppedHere && role === "root" && seen.delete(id)) changed = true;
-          return {
-            id,
-            title,
-            role,
-            cwd,
-            depth,
-            streaming,
-            attention: stoppedHere && !seen.has(id),
-          };
-        },
-      );
-      if (changed) seenDoc.seen = [...seen];
-      return summaries;
+      return forest(detail).map(({ owner, ...summary }) => ({
+        ...summary,
+        inRing: owner === undefined && (summary.streaming || summary.attention),
+      }));
     }, context);
     this.#summaries = summaries;
     for (const listener of this.#listeners) listener(this.#summaries);
@@ -709,15 +662,64 @@ type ListedConversation = ContextConversation & {
   readonly title: string;
   readonly cwd: string | undefined;
   readonly streaming: boolean;
-  /** Why the conversation's newest run ended without an answer; absent when it answered. */
-  readonly failure: RunFailureReason | undefined;
+  readonly attention: boolean;
 };
+
+async function* scan<T>(page: (cursor?: Cursor) => Promise<Page<T, Cursor>>): AsyncGenerator<T> {
+  let cursor: Cursor | undefined;
+  do {
+    const { items, next } = await page(cursor);
+    yield* items;
+    cursor = next;
+  } while (cursor !== undefined);
+}
 
 /** A root's opening prompt line: the question it was started with. */
 async function opening(tx: Tx, id: ConversationId): Promise<string> {
-  const first = (await tx.scanEntries({ conversationId: id, order: "ascending" }, 1)).items[0];
-  const message = first?.model?.[0];
-  return message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "";
+  for await (const entry of scan((cursor) =>
+    tx.scanEntries({ conversationId: id, order: "ascending" }, SCAN_PAGE_SIZE, cursor),
+  )) {
+    if (AckEntry.is(entry)) continue;
+    const message = entry.model?.[0];
+    return message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "";
+  }
+  return "";
+}
+
+async function awaitingAck(tx: Tx, storage: Storage, id: ConversationId): Promise<boolean> {
+  const ack = await newestAck(tx, id);
+  let atAck: { entry: EntryId; needsAck: boolean } | undefined;
+  // Read after LiveDoc in the same commit, so preceding settlements for this conversation
+  // are stored before the scan. Use input settlements, not generation tasks: a tool round
+  // can finish a generation without finishing the run.
+  for await (const input of scan((cursor) =>
+    storage.scanSubmissions(
+      { conversationId: id, order: "descending" },
+      SCAN_PAGE_SIZE,
+      cursor,
+      context,
+    ),
+  )) {
+    if (input.type !== "input" || input.entry === undefined) continue;
+    const needsAck =
+      input.status === "done" || (input.status === "unanswered" && input.reason !== "aborted");
+    if (ack === undefined || input.entry > ack.id) {
+      if (needsAck) return true;
+    } else if (ack.data && (atAck === undefined || input.entry > atAck.entry)) {
+      // The newest placed input at the marker was still pending when it was written.
+      atAck = { entry: input.entry, needsAck };
+    }
+  }
+  return atAck?.needsAck ?? false;
+}
+
+async function newestAck(tx: Tx, id: ConversationId) {
+  for await (const entry of scan((cursor) =>
+    tx.scanEntries({ conversationId: id, order: "descending" }, SCAN_PAGE_SIZE, cursor),
+  )) {
+    if (entry.conversationId !== id) break;
+    if (AckEntry.is(entry)) return entry;
+  }
 }
 
 /** The listed conversations in display order: one contiguous block per root — the tree rooted at an

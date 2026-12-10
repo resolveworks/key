@@ -107,6 +107,7 @@ describe("host", () => {
     expect(routes).toContain("GET /api/conversations");
     expect(routes).toContain("POST /api/conversations");
     expect(routes).not.toContain("POST /api/run");
+    expect(routes).toContain("POST /api/conversations/:id/ack");
     expect(routes).toContain("POST /api/conversations/:id/thinking");
     expect(routes).not.toContain("POST /api/cwd");
   });
@@ -913,7 +914,7 @@ describe("host", () => {
     expect(await unknown.text()).toBe("Error: no conversation #999999");
   });
 
-  test("an interrupted conversation stops streaming: the green dot says it", async () => {
+  test("an aborted run leaves the ring without requiring acknowledgment", async () => {
     const hung = unanswered();
     faux.setResponses([hung.step]);
 
@@ -921,48 +922,13 @@ describe("host", () => {
     await run("say hello");
     const [running] = await list.until((frame: readonly Summary[]) => frame.length > 0);
     await hung.reached;
-    expect(running.streaming).toBe(true);
+    expect(running).toMatchObject({ streaming: true, attention: false, inRing: true });
 
     await app.request(`/api/conversations/${running.id}/abort`, { method: "POST" });
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === running.id && !item.streaming && !item.attention),
+      frame.some((item) => item.id === running.id && !item.inRing),
     );
     await list.close();
-  });
-
-  test("a restarted host lists the same conversations with their opening titles", async () => {
-    // One storage across two hosts: the opening transcript entry names the root after restart.
-    // Closing a Session closes its storage, so the second opening reopens the same in-memory one.
-    const storage = new ReopenableStorage();
-    const setup = hostSetup(faux, storage);
-
-    faux.setResponses([fauxAssistantMessage("hello")]);
-    const first = await openHost(setup);
-    first.resume();
-    const { conversation: id } = await first.createConversation({ cwd, prompt: "say hello" });
-    await settled(first, id);
-    await first.close();
-    storage.reopen();
-
-    const second = await openHost(setup);
-    second.resume();
-    expect(second.summaries).toEqual([
-      {
-        id,
-        title: "say hello",
-        role: "root",
-        cwd: cwd,
-        depth: 0,
-        streaming: false,
-        attention: true,
-      },
-    ]);
-    // The stop survived the restart unseen: looking at it retires the mark again.
-    const watch = await second.watch(id);
-    if (watch === undefined) throw new Error(`no conversation #${id}`);
-    await watch.stop();
-    expect(second.summaries[0]?.attention).toBe(false);
-    await second.close();
   });
 
   test("delegation descriptions stay fixed through follow-ups and a host restart", async () => {
@@ -1046,6 +1012,7 @@ describe("host", () => {
         depth: 0,
         streaming: true,
         attention: false,
+        inRing: true,
       },
     ]);
     await second.close();
@@ -1174,6 +1141,11 @@ describe("host", () => {
     // Nothing inherited and no parent entry to inherit from, but the agent as it stands now.
     expect(watch.value.conversation.parent).toBeUndefined();
     expect(watch.value.entries).toEqual([]);
+    expect(host.summaries.find(({ id }) => id === fork)).toMatchObject({
+      streaming: false,
+      attention: false,
+      inRing: false,
+    });
     expect(watch.value.docs["pi.agent"]).toMatchObject({
       model: { provider: "deepseek", modelId: "deepseek-flash" },
       cwd: cwd,
@@ -1303,32 +1275,13 @@ describe("host", () => {
     );
     await list.close();
 
-    // The root waits on its child; both rows say their own run is in flight.
-    expect(running.map(({ role, streaming }) => ({ role, streaming }))).toEqual([
-      { role: "root", streaming: true },
-      { role: "worker", streaming: true },
+    expect(running).toMatchObject([
+      { role: "root", streaming: true, attention: false, inRing: true },
+      { role: "worker", streaming: true, attention: false, inRing: false },
     ]);
-    // The child's result returns to the root, so only the root asks for attention.
-    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
-      { title: "kick off", attention: true },
-      { title: "a", attention: false },
-    ]);
-  });
-
-  test("only the root gets attention when it ends", async () => {
-    const answer = route(turn("summed"), { "task for a": turn("a answers") });
-    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
-    const list = await openList();
-    await runId("kick off");
-    const listed = await list.until(
-      (frame: readonly Summary[]) =>
-        allTitled(frame, 2) && frame.some(({ role, attention }) => role === "root" && attention),
-    );
-    await list.close();
-
-    expect(listed.map(({ title, attention }) => ({ title, attention }))).toEqual([
-      { title: "kick off", attention: true },
-      { title: "a", attention: false },
+    expect(listed).toMatchObject([
+      { role: "root", title: "kick off", streaming: false, attention: true, inRing: true },
+      { role: "worker", title: "a", streaming: false, attention: false, inRing: false },
     ]);
   });
 
@@ -1351,71 +1304,88 @@ describe("host", () => {
     });
   });
 
-  test("opening a transcript retires its need for attention", async () => {
-    const list = await openList();
-    const id = await startRun("say hello");
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.attention),
-    );
-
-    // Attaching the transcript's view is the human looking: the mark retires, in every list.
-    const transcript = await openTranscript(id);
-    await transcript.until(({ view }) => view.conversation.id === id);
-    await transcript.close();
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.attention),
-    );
-    await list.close();
-  });
-
-  test("a stop that lands under a transcript watch is already seen", async () => {
-    const answer = held("hello");
+  test("watching a transcript leaves even a routine answer awaiting acknowledgment", async () => {
+    const answer = held("Done.");
     faux.setResponses([answer.step]);
     const list = await openList();
     const id = await runId("say hello");
     await answer.asked;
-
-    // The human is looking when the run ends, so no flag ever lands.
     const transcript = await openTranscript(id);
     await transcript.until(({ view }) => view.conversation.id === id);
     answer.release();
-    const stopped = await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming),
+    await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && item.attention && item.inRing && !item.streaming),
     );
     await transcript.close();
+    const reopened = await openTranscript(id);
+    const { view } = await reopened.until(({ view }) => view.conversation.id === id);
+    expect(view.entries.some(({ kind }) => kind === "key.ack")).toBe(false);
+    expect(host.summaries.find((item) => item.id === id)?.attention).toBe(true);
+    await reopened.close();
     await list.close();
-
-    expect(stopped.find((item) => item.id === id)).toMatchObject({
-      streaming: false,
-      attention: false,
-    });
   });
 
-  test("a continued conversation flags again when its new run ends", async () => {
-    const list = await openList();
+  test("acknowledgment appends a bookkeeping entry without asking the model or starting work", async () => {
     const id = await startRun("say hello");
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.attention),
-    );
+    await settled(host, id);
     const transcript = await openTranscript(id);
-    await transcript.until(({ view }) => view.conversation.id === id);
-    await transcript.close();
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.attention),
-    );
+    const before = (await transcript.until(({ view }) => view.conversation.id === id)).view.entries;
+    const calls = faux.state.callCount;
+    const list = await openList();
 
-    // The run the looker starts ends as a new stop, unseen: it flags again.
-    faux.setResponses([fauxAssistantMessage("hello again")]);
-    const message = await app.request(`/api/conversations/${id}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "again" }),
-    });
-    expect(message.status).toBe(202);
+    const response = await ack(id);
+    expect(response.status).toBe(202);
+    expect(await response.text()).toBe("");
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.attention && !item.streaming),
+      frame.some((item) => item.id === id && !item.attention && !item.inRing && !item.streaming),
+    );
+    const { view } = await transcript.until(({ view }) => view.entries.at(-1)?.kind === "key.ack");
+    expect(view.entries.slice(0, -1)).toEqual(before);
+    expect(view.entries.at(-1)?.model).toBeUndefined();
+    expect(faux.state.callCount).toBe(calls);
+    expect((await ack(999999)).status).toBe(500);
+    await transcript.close();
+    await list.close();
+  });
+
+  test("replying and aborting do not acknowledge an earlier result", async () => {
+    const id = await startRun("say hello");
+    await settled(host, id);
+    const next = unanswered();
+    faux.setResponses([next.step]);
+    const list = await openList();
+    expect((await reply(id, "again")).status).toBe(202);
+    await next.reached;
+    await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && item.streaming && item.attention && item.inRing),
+    );
+    await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
+    await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && !item.streaming && item.attention && item.inRing),
     );
     await list.close();
+  });
+
+  test("acknowledging during a run clears the old result, not the result that lands later", async () => {
+    const id = await startRun("say hello");
+    await settled(host, id);
+    const answer = held("hello again");
+    faux.setResponses([answer.step]);
+    const list = await openList();
+    expect((await reply(id, "again")).status).toBe(202);
+    await answer.asked;
+    expect((await ack(id)).status).toBe(202);
+    await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && item.streaming && !item.attention && item.inRing),
+    );
+    answer.release();
+    await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && !item.streaming && item.attention && item.inRing),
+    );
+    await list.close();
+    expect(
+      (await host.entries(id, { order: "descending" }, 2)).items.map(({ kind }) => kind),
+    ).toEqual(["pi.assistant", "key.ack"]);
   });
 
   test("interleaved roots keep one block each by their root, not their newest child", async () => {
@@ -1451,6 +1421,10 @@ describe("host", () => {
           ({ title, role, streaming }) => title === "b" && role === "worker" && !streaming,
         ),
     );
+    expect(midway.filter(({ inRing }) => inRing).map(({ title }) => title)).toEqual([
+      "the second",
+      "the first",
+    ]);
     expect(midway.map(({ title, depth }) => ({ title, depth }))).toEqual([
       { title: "the second", depth: 0 },
       { title: "b", depth: 1 },
@@ -1474,6 +1448,10 @@ describe("host", () => {
       { title: "b", depth: 1 },
       { title: "the first", depth: 0 },
       { title: "a", depth: 1 },
+    ]);
+    expect(listed.filter(({ inRing }) => inRing).map(({ title }) => title)).toEqual([
+      "the second",
+      "the first",
     ]);
     expect(listed[2].id).toBeLessThan(listed[0].id);
   });
@@ -1971,6 +1949,18 @@ describe("host", () => {
       if (i > 200) throw new Error("the conversation never stopped for attention");
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+  }
+
+  function ack(id: number) {
+    return app.request(`/api/conversations/${id}/ack`, { method: "POST" });
+  }
+
+  function reply(id: number, prompt: string) {
+    return app.request(`/api/conversations/${id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
   }
 
   /** Start a conversation from a prompt, as a client does: the prompt and its directory. */
