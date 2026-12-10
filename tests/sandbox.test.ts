@@ -282,9 +282,9 @@ class CountingConnection extends Connection {
   constructor() {
     super({ command: [daemon] });
   }
-  override close(): void {
+  override close(): Promise<void> {
     this.closes++;
-    super.close();
+    return super.close();
   }
 }
 

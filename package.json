@@ -4,7 +4,7 @@
   "description": "A durable host and terminal client for coding conversations with subagents",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.28.0",
   "bin": {
     "key": "dist/main.js"
   },
@@ -33,20 +33,20 @@
     "prepublishOnly": "pnpm build && pnpm check && pnpm test"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-env": "1.7.0",
-    "@earendil-works/pi-schema": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/chord": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/pi-env": "1.9.0",
+    "@earendil-works/pi-schema": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@hono/node-server": "^2.1.11",
-    "hono": "^4.13.23",
-    "undici": "^8.14.0"
+    "hono": "^4.13.24",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@types/node": "^26.6.11",
-    "lint-staged": "^17.6.3",
+    "lint-staged": "^17.7.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
