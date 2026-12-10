@@ -123,8 +123,6 @@ export type Summary = {
   readonly streaming: boolean;
   /** A top-level result is awaiting acknowledgment. */
   readonly attention: boolean;
-  /** Eligible for attention-ring navigation in this list's order. */
-  readonly inRing: boolean;
 };
 
 export class Host {
@@ -625,10 +623,7 @@ export class Host {
           attention: role === "root" && (await awaitingAck(tx, this.#options.storage, id)),
         });
       }
-      return forest(detail).map(({ owner, ...summary }) => ({
-        ...summary,
-        inRing: owner === undefined && (summary.streaming || summary.attention),
-      }));
+      return forest(detail);
     }, context);
     this.#summaries = summaries;
     for (const listener of this.#listeners) listener(this.#summaries);
@@ -656,14 +651,7 @@ export class Host {
 type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
 
 /** The same conversation with what its run, its opening prompt, and its documents say. */
-type ListedConversation = ContextConversation & {
-  readonly role: Role;
-  /** A root's first prompt line, or a delegation's description. */
-  readonly title: string;
-  readonly cwd: string | undefined;
-  readonly streaming: boolean;
-  readonly attention: boolean;
-};
+type ListedConversation = ContextConversation & Omit<Summary, "depth">;
 
 async function* scan<T>(page: (cursor?: Cursor) => Promise<Page<T, Cursor>>): AsyncGenerator<T> {
   let cursor: Cursor | undefined;
@@ -725,13 +713,14 @@ async function newestAck(tx: Tx, id: ConversationId) {
 /** The listed conversations in display order: one contiguous block per root — the tree rooted at an
  * ownerless conversation — the newest root first, so a root keeps its place as its children arrive,
  * and within a block a conversation ahead of its children, siblings ascending by id. */
-function forest<T extends ContextConversation>(
-  conversations: readonly T[],
-): readonly (T & { readonly depth: number })[] {
-  const block = (root: T, depth: number): readonly (T & { readonly depth: number })[] => [
-    { ...root, depth },
+function forest(conversations: readonly ListedConversation[]): readonly Summary[] {
+  const block = (
+    { owner: _, ...summary }: ListedConversation,
+    depth: number,
+  ): readonly Summary[] => [
+    { ...summary, depth },
     ...conversations
-      .filter(({ owner }) => owner?.conversationId === root.id)
+      .filter(({ owner }) => owner?.conversationId === summary.id)
       .sort((left, right) => left.id - right.id)
       .flatMap((child) => block(child, depth + 1)),
   ];

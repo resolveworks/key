@@ -818,7 +818,7 @@ describe("host", () => {
     expect(await unknown.text()).toBe("Error: no conversation #999999");
   });
 
-  test("an aborted run leaves the ring without requiring acknowledgment", async () => {
+  test("an aborted run does not require acknowledgment", async () => {
     const hung = unanswered();
     faux.setResponses([hung.step]);
 
@@ -826,13 +826,14 @@ describe("host", () => {
     await run("say hello");
     const [running] = await list.until((frame: readonly Summary[]) => frame.length > 0);
     await hung.reached;
-    expect(running).toMatchObject({ streaming: true, attention: false, inRing: true });
+    expect(running).toMatchObject({ streaming: true, attention: false });
 
     await app.request(`/api/conversations/${running.id}/abort`, { method: "POST" });
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === running.id && !item.inRing),
+    const [aborted] = await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === running.id && !item.streaming),
     );
     await list.close();
+    expect(aborted.attention).toBe(false);
   });
 
   test("delegation descriptions stay fixed through follow-ups", async () => {
@@ -904,7 +905,6 @@ describe("host", () => {
         depth: 0,
         streaming: true,
         attention: false,
-        inRing: true,
       },
     ]);
     await second.close();
@@ -1004,7 +1004,6 @@ describe("host", () => {
     expect(host.summaries.find(({ id }) => id === fork)).toMatchObject({
       streaming: false,
       attention: false,
-      inRing: false,
     });
     expect(watch.value.docs["pi.agent"]).toMatchObject({
       model: chat,
@@ -1117,12 +1116,12 @@ describe("host", () => {
     await list.close();
 
     expect(running).toMatchObject([
-      { role: "root", streaming: true, attention: false, inRing: true },
-      { role: "worker", streaming: true, attention: false, inRing: false },
+      { role: "root", streaming: true, attention: false },
+      { role: "worker", streaming: true, attention: false },
     ]);
     expect(listed).toMatchObject([
-      { role: "root", title: "kick off", streaming: false, attention: true, inRing: true },
-      { role: "worker", title: "a", streaming: false, attention: false, inRing: false },
+      { role: "root", title: "kick off", streaming: false, attention: true },
+      { role: "worker", title: "a", streaming: false, attention: false },
     ]);
   });
 
@@ -1155,7 +1154,7 @@ describe("host", () => {
     await transcript.until(({ view }) => view.conversation.id === id);
     answer.release();
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.attention && item.inRing && !item.streaming),
+      frame.some((item) => item.id === id && item.attention && !item.streaming),
     );
     await transcript.close();
     const reopened = await openTranscript(id);
@@ -1178,7 +1177,7 @@ describe("host", () => {
     expect(response.status).toBe(202);
     expect(await response.text()).toBe("");
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.attention && !item.inRing && !item.streaming),
+      frame.some((item) => item.id === id && !item.attention && !item.streaming),
     );
     const { view } = await transcript.until(({ view }) => view.entries.at(-1)?.kind === "key.ack");
     expect(view.entries.slice(0, -1)).toEqual(before);
@@ -1198,11 +1197,11 @@ describe("host", () => {
     expect((await reply(id, "again")).status).toBe(202);
     await next.reached;
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.streaming && item.attention && item.inRing),
+      frame.some((item) => item.id === id && item.streaming && item.attention),
     );
     await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming && item.attention && item.inRing),
+      frame.some((item) => item.id === id && !item.streaming && item.attention),
     );
     await list.close();
   });
@@ -1217,11 +1216,11 @@ describe("host", () => {
     await answer.asked;
     expect((await ack(id)).status).toBe(202);
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.streaming && !item.attention && item.inRing),
+      frame.some((item) => item.id === id && item.streaming && !item.attention),
     );
     answer.release();
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming && item.attention && item.inRing),
+      frame.some((item) => item.id === id && !item.streaming && item.attention),
     );
     await list.close();
     expect(
@@ -1262,10 +1261,6 @@ describe("host", () => {
           ({ title, role, streaming }) => title === "b" && role === "worker" && !streaming,
         ),
     );
-    expect(midway.filter(({ inRing }) => inRing).map(({ title }) => title)).toEqual([
-      "the second",
-      "the first",
-    ]);
     expect(midway.map(({ title, depth }) => ({ title, depth }))).toEqual([
       { title: "the second", depth: 0 },
       { title: "b", depth: 1 },
@@ -1289,10 +1284,6 @@ describe("host", () => {
       { title: "b", depth: 1 },
       { title: "the first", depth: 0 },
       { title: "a", depth: 1 },
-    ]);
-    expect(listed.filter(({ inRing }) => inRing).map(({ title }) => title)).toEqual([
-      "the second",
-      "the first",
     ]);
     expect(listed[2].id).toBeLessThan(listed[0].id);
   });

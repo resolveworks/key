@@ -43,7 +43,6 @@ const summary = (id: number, fields: Partial<Summary> = {}): Summary => ({
   depth: 0,
   streaming: false,
   attention: false,
-  inRing: false,
   ...fields,
 });
 
@@ -126,7 +125,7 @@ class Fixture {
   readonly app = new Hono();
   readonly requests: Logged[] = [];
   readonly conversations = new Map<number, Conversation>();
-  readonly summaryStates = new Map<number, Pick<Summary, "streaming" | "attention" | "inRing">>();
+  readonly summaryStates = new Map<number, Pick<Summary, "streaming" | "attention">>();
   selections: ModelSelections;
   thinking: Required<ThinkingDefaults> = { root: "high", worker: "high", researcher: "high" };
   modelDelay = 0;
@@ -506,66 +505,37 @@ const openTranscript = async (terminal: FakeTerminal, screen: () => string): Pro
 
 describe("cycle", () => {
   const summaries = [
-    summary(5, { streaming: true, inRing: true }),
+    summary(7, { streaming: true }),
+    summary(5, { streaming: true, attention: true }),
     child(6, "six", { streaming: true }),
     summary(4),
-    summary(3, { attention: true, inRing: true }),
-    summary(1, { attention: true, inRing: true }),
+    summary(3, { attention: true }),
+    summary(1, { attention: true }),
   ];
-  const draft = "fix the flaky test";
 
-  test("a drafted composer leads the ring, wrapping in both directions", () => {
-    expect(cycle(summaries, "new", 1, draft)).toBe(5);
-    expect(cycle(summaries, "new", -1, draft)).toBe(1);
-    expect(cycle(summaries, 1, 1, draft)).toBe("new");
-    expect(cycle(summaries, 5, -1, draft)).toBe("new");
-  });
-
-  test("steps through the host's ordered ring, skipping summaries outside it", () => {
-    expect(cycle(summaries, 5, 1, draft)).toBe(3);
-    expect(cycle(summaries, 3, 1, draft)).toBe(1);
-    expect(cycle(summaries, 3, -1, draft)).toBe(5);
-    expect(cycle(summaries, 1, -1, draft)).toBe(3);
-  });
-
-  test("membership is taken from inRing, not the status flags or role", () => {
-    const listed = [
-      summary(8, { streaming: true }),
-      child(4, "four", { inRing: true }),
-      summary(6, { attention: true }),
-      summary(5, { inRing: true }),
-    ];
-    expect(cycle(listed, "new", 1, "")).toBe(4);
-    expect(cycle(listed, 4, 1, "")).toBe(5);
-    expect(cycle(listed, 5, 1, "")).toBe(4);
+  test("cycles and wraps in list order by attention, regardless of streaming", () => {
+    expect(cycle(summaries, 5, 1)).toBe(3);
+    expect(cycle(summaries, 3, 1)).toBe(1);
+    expect(cycle(summaries, 1, 1)).toBe(5);
+    expect(cycle(summaries, 5, -1)).toBe(1);
   });
 
   test("from outside the ring it lands on the first conversation forward, the last back", () => {
-    expect(cycle(summaries, 4, 1, draft)).toBe(5);
-    expect(cycle(summaries, 4, -1, draft)).toBe(1);
+    expect(cycle(summaries, 4, 1)).toBe(5);
+    expect(cycle(summaries, 4, -1)).toBe(1);
+    expect(cycle(summaries, undefined, 1)).toBe(5);
+    expect(cycle(summaries, undefined, -1)).toBe(1);
   });
 
-  test("an empty composer is no place: only the host's ring remains", () => {
-    expect(cycle(summaries, 1, 1, "")).toBe(5);
-    expect(cycle(summaries, 5, -1, "")).toBe(1);
-    expect(cycle(summaries, 3, 1, " ")).toBe(1);
+  test("a lone member is its own neighbor", () => {
+    const lone = [summary(4), summary(3, { attention: true })];
+    expect(cycle(lone, 3, 1)).toBe(3);
+    expect(cycle(lone, 3, -1)).toBe(3);
   });
 
-  test("a lone member is its own neighbor while the composer is empty", () => {
-    const lone = [summary(4), summary(3, { attention: true, inRing: true })];
-    expect(cycle(lone, 3, 1, "")).toBe(3);
-    expect(cycle(lone, 3, -1, "")).toBe(3);
-  });
-
-  test("a drafted composer alone is the whole ring: every step lands on it", () => {
-    expect(cycle([summary(1)], "new", 1, draft)).toBe("new");
-    expect(cycle([summary(1)], 1, 1, draft)).toBe("new");
-  });
-
-  test("with no host members or draft there is nowhere to go", () => {
-    expect(cycle([summary(1)], 1, 1, "")).toBeUndefined();
-    expect(cycle([summary(1)], "new", -1, "")).toBeUndefined();
-    expect(cycle([], "new", 1, "")).toBeUndefined();
+  test("with no attention there is nowhere to go", () => {
+    expect(cycle([summary(1, { streaming: true })], 1, 1)).toBeUndefined();
+    expect(cycle([summary(1)], undefined, -1)).toBeUndefined();
   });
 });
 
@@ -618,8 +588,8 @@ describe("rows", () => {
 
   test("root status colors the icon and directory name, and root titles still line up", () => {
     const listed = [
-      summary(4, { cwd: "/key/elsewhere", streaming: true, attention: true, inRing: true }),
-      summary(3, { attention: true, inRing: true }),
+      summary(4, { cwd: "/key/elsewhere", streaming: true, attention: true }),
+      summary(3, { attention: true }),
       summary(2),
     ];
     expect(labels(listed)).toEqual([
@@ -764,11 +734,11 @@ test("/new accepts a quoted host completion and a failed launch leaves the promp
   }
 });
 
-test("a run stays in the ring until /ack, which posts no body and leaves the view open", async () => {
+test("a result stays in the ring until /ack, which posts no body and keeps it open", async () => {
   const project = mkdtempSync(join(tmpdir(), "key-client-"));
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(project);
   const fixture = new Fixture();
-  fixture.summaryStates.set(1, { streaming: true, attention: true, inRing: true });
+  fixture.summaryStates.set(1, { streaming: true, attention: false });
   const path = "/api/conversations/1/ack";
   const draft = "fix the flaky test";
   await fixture.start();
@@ -777,17 +747,21 @@ test("a run stays in the ring until /ack, which posts no body and leaves the vie
     await press(terminal, "\x0c");
     await until(() => /● repo\s+conversation 1/.test(screen()), "the running marker");
     await press(terminal, "\x0c");
+    await press(terminal, "/new /key/repo");
+    await press(terminal, "\r");
+    await until(() => screen().includes("/key/repo"), "the composer in the conversation's cwd");
     await press(terminal, draft);
     await press(terminal, "\x19");
-    await until(() => screen().includes("empty transcript"), "the running conversation");
+    expect(screen()).toContain(draft);
 
-    fixture.summaryStates.set(1, { streaming: false, attention: true, inRing: true });
+    fixture.summaryStates.set(1, { streaming: false, attention: true });
     await press(terminal, "\x0c");
     await until(() => /! repo\s+conversation 1/.test(screen()), "the acknowledgment marker");
-    await press(terminal, "\x0f");
-    expect(screen()).toContain(draft);
+    await press(terminal, "\x0c");
     await press(terminal, "\x19");
     await until(() => screen().includes("empty transcript"), "the settled conversation");
+    await press(terminal, "\x0f");
+    expect(screen()).toContain("empty transcript");
     expect(fixture.requestsTo("POST", path)).toEqual([]);
 
     const before = screen();
@@ -809,9 +783,12 @@ test("a run stays in the ring until /ack, which posts no body and leaves the vie
     await press(terminal, "\x0c");
     await until(() => screen().includes("empty transcript"), "the same open conversation");
     await press(terminal, "\x19");
-    expect(screen()).toContain(draft);
-    await press(terminal, "\x19");
-    expect(screen()).toContain(draft);
+    expect(screen()).toContain("empty transcript");
+
+    await press(terminal, "/new");
+    await press(terminal, "\r");
+    await until(() => screen().includes(draft), "the restored composer draft");
+    expect(screen()).toContain("new trajectory · type to start");
   } finally {
     session.close();
     await fixture.close();

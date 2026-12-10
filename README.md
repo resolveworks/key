@@ -29,12 +29,11 @@ header for the transcript. The resolved configuration applies from the first
 model request without changing any host defaults.
 
 The conversation summary stream (`GET /api/conversations`) reports `streaming`
-for running work and `attention` for results awaiting acknowledgment. Its
-`inRing` flag selects top-level conversations that are running or awaiting
-acknowledgment, in list order. A bodyless `POST /api/conversations/:id/ack`
-acknowledges results through that point without starting a run. Answers and
-unexpected failures require acknowledgment; explicit aborts and delegated
-runs do not. Opening or replying to a conversation does not acknowledge it.
+for running work and `attention` for top-level results awaiting acknowledgment.
+A bodyless `POST /api/conversations/:id/ack` acknowledges results through that
+point without starting a run. Answers and unexpected failures require
+acknowledgment; explicit aborts and delegated runs do not. Opening or replying
+to a conversation does not acknowledge it.
 
 For an existing conversation, send `{model: {provider, modelId}, level}` to
 `POST /api/conversations/:id/thinking`. The host rejects unsupported levels
@@ -79,10 +78,14 @@ prompt, or to change it in an open transcript. Use `/thinking-defaults` for the
 startup defaults for main, worker, and researcher conversations. If you
 reconnect, use `/list` to reopen the conversation.
 
-Use Ctrl+Y and Ctrl+O to cycle forward and backward through the attention ring,
-including any draft in the new-conversation composer. A running conversation
-shows `●`; a finished result waiting for acknowledgment shows `!`. Use `/ack`
-in an open conversation to acknowledge it without leaving the transcript.
+Use Ctrl+Y and Ctrl+O to cycle forward and backward through conversations
+awaiting acknowledgment, in list order. Running work alone doesn't put a
+conversation in the ring. A running conversation shows `●`; a finished result
+waiting for acknowledgment shows `!`. Use `/ack` in an open conversation to
+acknowledge it without leaving the transcript.
+
+Use `/new` from a transcript to return to the composer. The client keeps its
+unsent draft in memory while you switch views, but not across restarts.
 
 `/scoped-models` sets the ordered shortlists for cycling, independently of
 startup defaults. Only available models appear in pickers and shortlists.

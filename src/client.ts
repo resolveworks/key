@@ -118,7 +118,7 @@ type Overlay =
   | LoginView
   | FilterList<EntryRecord>;
 
-/** A view's key in the drafts, and its place in the ring. */
+/** A view's key in the draft store. */
 type Name = "new" | number;
 
 const nameOf = (view: View): Name => (view.kind === "new" ? "new" : view.id);
@@ -134,7 +134,6 @@ export async function open(
   const client = hc<ReturnType<typeof api>>(base);
 
   // All client state; every change flows through `render`, which derives the whole screen from it.
-  /** The composer: retargeted by `/new`; a place in the ring only while its draft has text. */
   let composer: Fresh = { kind: "new", cwd: process.cwd() };
   /** `/new` starts a new pending choice; a change of this epoch invalidates queued model steps. */
   let composerEpoch = 0;
@@ -194,9 +193,6 @@ export async function open(
       throw error;
     }
   };
-  /** The composer's draft, wherever it lives: the editor's text while open, its store while covered. */
-  const composerDraft = (): string =>
-    place().kind === "new" ? prompt.getText() : (drafts.get("new") ?? "");
   const footer = new Footer();
   tui.addChild(document);
   tui.addChild(dock);
@@ -972,8 +968,9 @@ export async function open(
     ] as const;
     const direction = chords.find(([key]) => matchesKey(data, key))?.[1];
     if (direction !== undefined) {
-      const next = cycle(summaries, nameOf(place()), direction, composerDraft());
-      if (next !== undefined) swap(next === "new" ? composer : { kind: "transcript", id: next });
+      const here = place();
+      const next = cycle(summaries, here.kind === "transcript" ? here.id : undefined, direction);
+      if (next !== undefined) swap({ kind: "transcript", id: next });
       return { consume: true };
     }
     // Ctrl+l covers the screen with the list, minus `/list`'s spend: nothing was typed, so the
@@ -1104,19 +1101,15 @@ function statusLabel({ streaming, attention }: Summary, label: string): string {
   return style.dim(label);
 }
 
-/** Add the drafted composer before the host's ring. From outside, enter on the first or last
- * conversation, falling back to the composer if it's the only member. */
+/** Cycle through conversations awaiting acknowledgment, entering at either end from outside. */
 export function cycle(
   summaries: readonly Summary[],
-  current: Name,
+  current: number | undefined,
   direction: 1 | -1,
-  draft: string,
-): Name | undefined {
-  const drafted = draft.trim() !== "";
-  const conversations = summaries.filter(({ inRing }) => inRing).map(({ id }) => id);
-  const ring: readonly Name[] = drafted ? ["new", ...conversations] : conversations;
-  const at = ring.indexOf(current);
-  if (at === -1) return conversations.at(direction === 1 ? 0 : -1) ?? (drafted ? "new" : undefined);
+): number | undefined {
+  const ring = summaries.filter(({ attention }) => attention).map(({ id }) => id);
+  const at = current === undefined ? -1 : ring.indexOf(current);
+  if (at === -1) return ring.at(direction === 1 ? 0 : -1);
   return ring[(at + direction + ring.length) % ring.length];
 }
 
