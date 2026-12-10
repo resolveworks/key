@@ -103,7 +103,7 @@ const index = `key host
   POST /api/conversations/:id/messages  {prompt}: message a conversation
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/ack       acknowledge results through this point
-  POST /api/conversations/:id/abort     interrupt a conversation: abort its current run
+  POST /api/conversations/:id/abort     interrupt current work and acknowledge the conversation
   POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
   GET  /api/models                     the available catalog (with thinkingLevels) and effective selections
   POST /api/models/scope               {target, add, remove, order}: edit one target's shortlist

@@ -818,7 +818,7 @@ describe("host", () => {
     expect(await unknown.text()).toBe("Error: no conversation #999999");
   });
 
-  test("an aborted run does not require acknowledgment", async () => {
+  test("aborting a run records an acknowledgment even with no previous result", async () => {
     const hung = unanswered();
     faux.setResponses([hung.step]);
 
@@ -834,6 +834,9 @@ describe("host", () => {
     );
     await list.close();
     expect(aborted.attention).toBe(false);
+    const { items } = await host.entries(running.id, { order: "descending" }, 1);
+    expect(items[0]).toMatchObject({ kind: "key.ack" });
+    expect(items[0]?.model).toBeUndefined();
   });
 
   test("delegation descriptions stay fixed through follow-ups", async () => {
@@ -1226,7 +1229,7 @@ describe("host", () => {
     await list.close();
   });
 
-  test("replying and aborting do not acknowledge an earlier result", async () => {
+  test("replying leaves an earlier result unacknowledged, but aborting clears it", async () => {
     const id = await startRun("say hello");
     await settled(host, id);
     const next = unanswered();
@@ -1237,9 +1240,10 @@ describe("host", () => {
     await list.until((frame: readonly Summary[]) =>
       frame.some((item) => item.id === id && item.streaming && item.attention),
     );
-    await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
+    const response = await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
+    expect(response.status).toBe(202);
     await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming && item.attention),
+      frame.some((item) => item.id === id && !item.streaming && !item.attention),
     );
     await list.close();
   });

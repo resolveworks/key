@@ -31,9 +31,11 @@ model request without changing any host defaults.
 The conversation summary stream (`GET /api/conversations`) reports `streaming`
 for running work and `attention` for top-level results awaiting acknowledgment.
 A bodyless `POST /api/conversations/:id/ack` acknowledges results through that
-point without starting a run. Answers and unexpected failures require
-acknowledgment; explicit aborts and delegated runs do not. Opening or replying
-to a conversation does not acknowledge it.
+point without starting a run. `POST /api/conversations/:id/abort` stops the
+current run and automatically records an acknowledgment, clearing any earlier
+result still awaiting one. Answers and unexpected failures in top-level runs
+require acknowledgment. Opening or replying to a conversation does not
+acknowledge it.
 
 For an existing conversation, send `{model: {provider, modelId}, level}` to
 `POST /api/conversations/:id/thinking`. The host rejects unsupported levels

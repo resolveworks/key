@@ -525,10 +525,11 @@ export class Host {
     return messages;
   }
 
-  /** Interrupt current work, including the foreground children its tool calls own. */
+  /** Interrupt current work, including foreground children, then acknowledge the transcript. */
   async interrupt(conversationId: number): Promise<void> {
     const conversation = await this.#conversation(conversationId as ConversationId);
     await conversation.abort(context);
+    await this.acknowledge(conversationId);
   }
 
   async acknowledge(conversationId: number): Promise<void> {
