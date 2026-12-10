@@ -34,7 +34,7 @@ import { afterEach } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Host } from "../src/host.ts";
 import { MODEL_TARGETS, ModelPreferencesDoc, scopeEdit } from "../src/models.ts";
-import { keySystem } from "../src/system.ts";
+import { keySystem, rootTools } from "../src/system.ts";
 import { FakeEnv, fakeGit, REPO } from "./git.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -64,6 +64,7 @@ export function keySetup(faux: FauxProviderHandle = fauxProvider()): KeySetup {
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(keySystem(fakeGit, models));
+  registry.install(rootTools(fakeGit));
   registry.install(Agents);
   return { faux, models, registry };
 }
@@ -128,7 +129,7 @@ export async function openHost(
   const host = new Host({
     models: setup.models,
     storage: setup.storage,
-    extensions: [CodingTools, keySystem(fakeGit, setup.models), Agents],
+    extensions: [CodingTools, keySystem(fakeGit, setup.models), rootTools(fakeGit), Agents],
     port: 0,
     hostname: "127.0.0.1",
     manifest: sandbox,

@@ -1,7 +1,13 @@
 // The model domain: defaults and shortlists for main and its subagents.
 
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { defineDoc, type ModelRef } from "@earendil-works/pi-durable";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Models,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
+import { defineDoc, type ModelRef, type Tx } from "@earendil-works/pi-durable";
+import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
 
 /** Conversation roles, root first. */
 export const ROLES = ["root", "worker", "researcher"] as const;
@@ -77,6 +83,50 @@ export function modelKey(ref: ModelRef): string {
 /** Canonical `provider/model-id`, as the API and transcripts name a model. */
 export function modelName(ref: ModelRef): string {
   return `${ref.provider}/${ref.modelId}`;
+}
+
+export function resolveModel(models: Models, ref: ModelRef) {
+  const model = models.getModel(ref.provider, ref.modelId);
+  if (model === undefined) throw new Error(`unknown model: ${modelName(ref)}`);
+  return model;
+}
+
+export function requireAvailable(
+  models: Models,
+  catalog: ReadonlySet<string>,
+  ref: ModelRef,
+): void {
+  if (catalog.has(modelKey(ref))) return;
+  resolveModel(models, ref);
+  throw new Error(`model ${modelName(ref)} is not available`);
+}
+
+export function requireThinkingLevel(
+  models: Models,
+  model: ModelRef,
+  level: ModelThinkingLevel,
+): void {
+  if (!getSupportedThinkingLevels(resolveModel(models, model)).includes(level))
+    throw new Error(`${modelName(model)} does not support thinking level ${level}`);
+}
+
+/** A requested level must be supported. Only role defaults are clamped. */
+export async function modelConfiguration(
+  tx: Tx,
+  models: Models,
+  model: ModelRef,
+  role: Role,
+  thinkingLevel?: ModelThinkingLevel,
+): Promise<ModelConfiguration> {
+  if (thinkingLevel !== undefined) {
+    requireThinkingLevel(models, model, thinkingLevel);
+    return { model: { ...model }, thinkingLevel };
+  }
+  const level = (await tx.doc(ThinkingDefaultsDoc))[role] ?? DEFAULT_THINKING_LEVEL;
+  return {
+    model: { ...model },
+    thinkingLevel: clampThinkingLevel(resolveModel(models, model), level),
+  };
 }
 
 export function modelRef({ provider, id }: Pick<ModelInfo, "provider" | "id">): ModelRef {

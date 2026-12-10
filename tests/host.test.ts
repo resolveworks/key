@@ -925,6 +925,44 @@ describe("host", () => {
     await frames.close();
   });
 
+  test("start_conversation launches an independent root without waiting for it", async () => {
+    const target = mkdtempSync(join(tmpdir(), "key-target-"));
+    const prompt = "Work in the other project.";
+    await host.setThinkingDefault("root", "low");
+    const busy = unanswered();
+    const step = route(turn("started it"), { [prompt]: busy.step });
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("start_conversation", { cwd: target, prompt }), {
+        stopReason: "toolUse",
+      }),
+      step,
+      step,
+    ]);
+    const list = await openList();
+    const { conversation: caller } = await host.createConversation({
+      cwd,
+      prompt: "Open the other project",
+      model: chat,
+      thinkingLevel: "high",
+    });
+    const opened = await list.until<readonly Summary[]>((frame) => allTitled(frame, 2));
+    await list.close();
+    await busy.reached;
+    const id = idOf(opened, prompt);
+    expect(opened.find((item) => item.id === id)).toMatchObject({ role: "root", depth: 0 });
+    const transcript = await answered(caller, "started it");
+    expect(transcript.find(({ kind }) => kind === "pi.tool-result")?.model?.[0]).toMatchObject({
+      isError: false,
+      details: { conversationId: id },
+    });
+    expect(await agentOf(id)).toMatchObject({
+      cwd: target,
+      instructions: AGENT_INSTRUCTIONS,
+      model: flash,
+      thinkingLevel: "low",
+    });
+  });
+
   test("a run answers the conversation it starts, whatever the prompt's shape", async () => {
     const id = await startRun("say hello\nand more");
     const list = await openList();

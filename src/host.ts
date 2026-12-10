@@ -1,5 +1,5 @@
 // The host: one process owns the Session on SQLite and serves the transcripts over HTTP+SSE.
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -61,16 +61,26 @@ import {
   ModelPreferencesDoc,
   type ModelSelections,
   type ModelTarget,
-  modelDefault,
+  modelConfiguration,
   modelKey,
   modelName,
   modelTarget,
   nextInScope,
   type Role,
+  requireAvailable,
+  requireThinkingLevel,
+  resolveModel,
   type ScopeEdit,
 } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
-import { AGENT_INSTRUCTIONS, delegationOf, keySystem, RESEARCHER_INSTRUCTIONS } from "./system.ts";
+import {
+  delegationOf,
+  keySystem,
+  RESEARCHER_INSTRUCTIONS,
+  type RootInput,
+  rootTools,
+  startRoot,
+} from "./system.ts";
 import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } from "./thinking.ts";
 
 /** The host's key, its git bound to the real one. */
@@ -102,7 +112,7 @@ export async function production(): Promise<HostOptions> {
     models,
     manifest,
     storage: await openNodeSqliteStorage(sessionFile()),
-    extensions: [CodingTools, keySystem(git, models), Agents],
+    extensions: [CodingTools, keySystem(git, models), rootTools(git), Agents],
     port: port(),
     hostname: bind(),
   };
@@ -217,7 +227,7 @@ export class Host {
   /** Edit the saved shortlist without overwriting choices absent from the draft. */
   async editModelScope(target: ModelTarget, edit: ScopeEdit): Promise<void> {
     const available = await this.#catalog();
-    for (const ref of edit.add) this.#requireAvailable(available, ref);
+    for (const ref of edit.add) requireAvailable(this.#options.models, available, ref);
     await this.#harness.commit(async (tx) => {
       const preferences = await tx.doc(ModelPreferencesDoc);
       const current = preferences[target];
@@ -229,7 +239,7 @@ export class Host {
   /** Point one target's default at an available model; its shortlist is left alone. */
   async setModelDefault(target: ModelTarget, ref: ModelRef): Promise<void> {
     const catalog = await this.#catalog();
-    this.#requireAvailable(catalog, ref);
+    requireAvailable(this.#options.models, catalog, ref);
     await this.#harness.commit(async (tx) => {
       const selections = await tx.doc(ModelPreferencesDoc);
       const current = selections[target] ?? { scope: [] };
@@ -299,11 +309,11 @@ export class Host {
 
   /** Switch a conversation's model to any available one, restoring its role's thinking target. */
   async setConversationModel(id: number, ref: ModelRef): Promise<ModelConfiguration> {
-    this.#requireAvailable(await this.#catalog(), ref);
+    requireAvailable(this.#options.models, await this.#catalog(), ref);
     const conversationId = id as ConversationId;
     return this.#harness.commit(async (tx) => {
       const role = await this.#roleOf(tx, conversationId);
-      const configuration = await this.#modelConfiguration(tx, ref, role);
+      const configuration = await modelConfiguration(tx, this.#options.models, ref, role);
       await configure(tx, conversationId, configuration);
       return configuration;
     }, context);
@@ -321,7 +331,7 @@ export class Host {
       const target = modelTarget(role);
       const { scope } = effectiveSelection((await tx.doc(ModelPreferencesDoc))[target], catalog);
       const next = nextInScope(scope, await this.#currentModel(tx, conversationId), direction);
-      const configuration = await this.#modelConfiguration(tx, next, role);
+      const configuration = await modelConfiguration(tx, this.#options.models, next, role);
       await configure(tx, conversationId, configuration);
       return configuration;
     }, context);
@@ -340,7 +350,7 @@ export class Host {
         throw new Error(
           `conversation #${id} now uses ${modelName(model)}, not ${modelName(expectedModel)}`,
         );
-      this.#requireThinkingLevel(model, level);
+      requireThinkingLevel(this.#options.models, model, level);
       await configure(tx, conversationId, { thinkingLevel: level });
     }, context);
   }
@@ -350,7 +360,7 @@ export class Host {
     const agent = view.docs["pi.agent"] as AgentState | undefined;
     if (agent?.model === undefined)
       throw new Error(`conversation ${view.conversation.id} has no model`);
-    const model = this.#model(agent.model);
+    const model = resolveModel(this.#options.models, agent.model);
     const branch = await branchOf(agent.cwd);
     return {
       ...(branch === undefined ? {} : { branch }),
@@ -414,43 +424,9 @@ export class Host {
     return conversation;
   }
 
-  /** One catalog model, or the loud failure of a default that names none. */
-  #model(ref: ModelRef) {
-    const model = this.#options.models.getModel(ref.provider, ref.modelId);
-    if (model === undefined) throw new Error(`unknown model: ${ref.provider}/${ref.modelId}`);
-    return model;
-  }
-
   /** The keys of authenticated models a stored ref may name. */
   async #catalog(): Promise<ReadonlySet<string>> {
     return availableModelKeys(await this.#options.models.getAvailable());
-  }
-
-  /** A ref from the available catalog, or the failure that says why it cannot be selected now. */
-  #requireAvailable(catalog: ReadonlySet<string>, ref: ModelRef): void {
-    if (catalog.has(modelKey(ref))) return;
-    this.#model(ref);
-    throw new Error(`model ${modelName(ref)} is not available`);
-  }
-
-  #requireThinkingLevel(model: ModelRef, level: ModelThinkingLevel): void {
-    if (!getSupportedThinkingLevels(this.#model(model)).includes(level))
-      throw new Error(`${modelName(model)} does not support thinking level ${level}`);
-  }
-
-  /** A requested level must be supported. Only role defaults are clamped. */
-  async #modelConfiguration(
-    tx: Tx,
-    model: ModelRef,
-    role: Role,
-    thinkingLevel?: ModelThinkingLevel,
-  ): Promise<ModelConfiguration> {
-    if (thinkingLevel !== undefined) {
-      this.#requireThinkingLevel(model, thinkingLevel);
-      return { model: { ...model }, thinkingLevel };
-    }
-    const level = (await tx.doc(ThinkingDefaultsDoc))[role] ?? DEFAULT_THINKING_LEVEL;
-    return { model: { ...model }, thinkingLevel: clampThinkingLevel(this.#model(model), level) };
   }
 
   async #currentModel(tx: Tx, id: ConversationId): Promise<ModelRef> {
@@ -486,32 +462,10 @@ export class Host {
     return provider.getSuggestions([text], 0, text.length, { signal, force });
   }
 
-  /** Commit the initial agent before admitting its first prompt. */
-  async createConversation(input: {
-    readonly cwd: string;
-    readonly prompt: string;
-    readonly model?: ModelRef;
-    readonly thinkingLevel?: ModelThinkingLevel;
-  }): Promise<{ conversation: ConversationId } & ModelConfiguration> {
-    const { model: requested, thinkingLevel, prompt } = input;
-    if (thinkingLevel !== undefined && requested === undefined)
-      throw new Error("thinkingLevel requires a model");
-    const cwd = hostPath(input.cwd);
-    if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
-    const catalog = await this.#catalog();
-    if (requested !== undefined) this.#requireAvailable(catalog, requested);
-    const created = await this.#harness.commit(async (tx) => {
-      const model =
-        requested ??
-        modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
-      const configuration = await this.#modelConfiguration(tx, model, "root", thinkingLevel);
-      const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
-      return { conversation: id, ...configuration };
-    }, context);
-    const conversation = await this.#conversation(created.conversation);
-    await conversation.submit({ type: "input", content: prompt }, context);
-    return created;
+  createConversation(
+    input: RootInput,
+  ): Promise<{ conversation: ConversationId } & ModelConfiguration> {
+    return startRoot(this.#harness, this.#options.models, input, context);
   }
 
   /** Fork a conversation at an entry: an independent root that inherits the history up to and

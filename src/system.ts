@@ -1,13 +1,21 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import { clampThinkingLevel, contentText, type Models } from "@earendil-works/pi-ai";
+import {
+  clampThinkingLevel,
+  contentText,
+  type Models,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   AssistantEntry,
+  type ConversationId,
   configure,
+  defineDoc,
   defineExtension,
   defineTool,
+  type ModelRef,
   section,
   type TaskId,
   type ToolExecutionApi,
@@ -16,13 +24,17 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { hostPath } from "./cwd.ts";
 import { answer, type Git } from "./git.ts";
 import {
   availableModelKeys,
   effectiveSelection,
+  type ModelConfiguration,
   ModelPreferencesDoc,
+  modelConfiguration,
   modelDefault,
   modelName,
+  requireAvailable,
 } from "./models.ts";
 import { RECALL } from "./recall.ts";
 import { DEFAULT_THINKING_LEVEL, ThinkingDefaultsDoc } from "./thinking.ts";
@@ -57,6 +69,89 @@ export const WORKER_INSTRUCTIONS =
   "You are an implementation worker completing one delegated task in your own git worktree and branch. Your project instructions are already in your system prompt. Stay within the requested scope. Implement and test the changes, and commit any resulting work before finishing. If you cannot finish, commit a sound checkpoint. Report what changed, how you verified it, and anything left undone.";
 export const RESEARCHER_INSTRUCTIONS =
   "You are a researcher answering one delegated question in a fresh context. Your project instructions are already in your system prompt. Investigate the relevant code, documentation, or external sources. Produce findings, not code changes. Return a self-contained answer with concrete source references, distinguish verified facts from inference, and state any remaining uncertainties. Return your findings in the final message, not in a report file.";
+
+export type RootInput = {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly model?: ModelRef;
+  readonly thinkingLevel?: ModelThinkingLevel;
+};
+
+type StartedRoot = { conversation: ConversationId } & ModelConfiguration;
+
+// The root has no task owner, so remember its ID in the creating tool call's own document.
+const StartedRootDoc = defineDoc<{ started?: StartedRoot }>({
+  kind: "key.started-root",
+  version: 1,
+  scope: "task",
+  initial: () => ({}),
+  checkpointWhen: () => true,
+});
+
+export async function startRoot(
+  host: Pick<ToolExecutionApi, "snapshot" | "commit" | "conversation">,
+  models: Models,
+  { cwd: path, prompt, model: requested, thinkingLevel }: RootInput,
+  context: Context,
+  taskId?: TaskId,
+): Promise<StartedRoot> {
+  let started =
+    taskId === undefined
+      ? undefined
+      : (await host.snapshot(StartedRootDoc, taskId, context))?.started;
+  if (started === undefined) {
+    if (thinkingLevel !== undefined && requested === undefined)
+      throw new Error("thinkingLevel requires a model");
+    const cwd = hostPath(path);
+    if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
+    const catalog = availableModelKeys(
+      await models.getAvailable(undefined, { signal: context.abortSignal }),
+    );
+    if (requested !== undefined) requireAvailable(models, catalog, requested);
+    started = await host.commit(async (tx) => {
+      const model =
+        requested ??
+        modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
+      const configuration = await modelConfiguration(tx, models, model, "root", thinkingLevel);
+      const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
+      const created = { conversation: id, ...configuration };
+      if (taskId !== undefined) (await tx.doc(StartedRootDoc, taskId)).started = created;
+      return created;
+    }, context);
+  }
+  const conversation = await host.conversation(started.conversation, context);
+  if (conversation === undefined) throw new Error(`no conversation #${started.conversation}`);
+  // Admission is a separate commit; the request ID keeps replay from sending the prompt twice.
+  const requestId = taskId === undefined ? undefined : `start_conversation:${taskId}`;
+  await conversation.submit({ type: "input", content: prompt, requestId }, context);
+  return started;
+}
+
+export const StartConversation = defineTool({
+  name: "start_conversation",
+  description:
+    "Start an independent top-level conversation immediately. Returns its ID without waiting for its answer. Use delegate instead when you need a child to report back here.",
+  parameters: obj({
+    cwd: str({
+      minLength: 1,
+      description: "An absolute host directory or a path starting with ~/.",
+    }),
+    prompt: str({
+      pattern: "\\S",
+      description:
+        "A self-contained first prompt. The new conversation does not inherit this transcript.",
+    }),
+  }),
+  replay: "safe",
+  async execute({ cwd, prompt }, api, context) {
+    const { conversation } = await startRoot(api, api.models, { cwd, prompt }, context, api.taskId);
+    return {
+      output: [{ type: "text", text: `Started conversation #${conversation}.` }],
+      details: { conversationId: conversation },
+    };
+  },
+});
 
 /** What a conversation's prompt states about where it runs: its directory, branch, and repository. */
 async function workspace(git: Git, cwd: string | undefined): Promise<string | undefined> {
@@ -129,7 +224,7 @@ async function answerOfRun(
   return contentText(message.content, "");
 }
 
-function delegateTool(git: Git) {
+export function rootTools(git: Git) {
   const Delegate = defineTool({
     name: DELEGATE,
     description:
@@ -198,7 +293,7 @@ function delegateTool(git: Git) {
             model: ref,
             thinkingLevel: clampThinkingLevel(selected, level),
             instructions: worker ? WORKER_INSTRUCTIONS : RESEARCHER_INSTRUCTIONS,
-            tools: { remove: [Delegate] },
+            extensions: { remove: [RootTools] },
           });
           return created.id;
         }, context);
@@ -227,12 +322,12 @@ function delegateTool(git: Git) {
       };
     },
   });
-  return Delegate;
+  const RootTools = defineExtension({ name: "root-tools", tools: [Delegate, StartConversation] });
+  return RootTools;
 }
 
-/** The host's system: regular conversations, with foreground subagents at their calls. */
+/** The shared sections for root conversations and their delegates. */
 export const keySystem = (git: Git, models: Models) => {
-  const Delegate = delegateTool(git);
   return defineExtension({
     name: "key",
     sections: [
@@ -265,6 +360,5 @@ export const keySystem = (git: Git, models: Models) => {
         return `${instruction}\nsubagent: ${scope.map(modelName).join(", ") || "(none)"} (default ${preferred === undefined ? "(unset)" : modelName(preferred)})`;
       }),
     ],
-    tools: [Delegate],
   });
 };
