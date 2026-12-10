@@ -786,6 +786,16 @@ export async function open(
     }
   };
 
+  const acknowledge = async (): Promise<void> => {
+    try {
+      const id = openConversation();
+      if (id === undefined) throw new Error("open a conversation before using /ack");
+      await call(() => client.api.conversations[":id"].ack.$post({ param: { id: String(id) } }));
+    } catch (error) {
+      fail(error);
+    }
+  };
+
   /** Retarget the composer without checking the host's filesystem until launch. */
   const retarget = (named: string | undefined): void => {
     try {
@@ -809,7 +819,12 @@ export async function open(
     },
   });
   const commands: Command[] = [
-    viewCommand("list", "list past conversations", showList),
+    viewCommand("list", "list conversations", showList),
+    {
+      name: "ack",
+      description: "acknowledge the open conversation",
+      submit: () => void acknowledge(),
+    },
     viewCommand("tree", "fork from a transcript entry", () => showTree(place())),
     viewCommand("model", "choose a model or startup default", () => void showModels(place())),
     viewCommand(
@@ -949,10 +964,8 @@ export async function open(
       const id = openConversation();
       if (id !== undefined && streaming(id)) void interrupt(id);
     }
-    // Ctrl+y and ctrl+o step through the ring — the drafted composer and the attention
-    // conversations — wrapping, alt+tab-style. From a place not in the ring, or with nothing
-    // needing attention, the key lands nowhere — still consumed. Ctrl+letters ride their own
-    // byte in every terminal, where ctrl+tab is byte-identical to plain tab.
+    // Ctrl+y and ctrl+o step through the ring, wrapping alt+tab-style. Ctrl+letters ride their
+    // own byte in every terminal, where ctrl+tab is byte-identical to plain tab.
     const chords = [
       ["ctrl+y", 1],
       ["ctrl+o", -1],
@@ -1086,14 +1099,13 @@ export function rows(summaries: readonly Summary[]): SelectItem[] {
 }
 
 function statusLabel({ streaming, attention }: Summary, label: string): string {
-  if (attention) return style.warning(`! ${label}`);
   if (streaming) return style.success(`● ${label}`);
+  if (attention) return style.warning(`! ${label}`);
   return style.dim(label);
 }
 
-/** The places that need a human as a ring: a drafted composer first, then the attention
- * conversations in the list's order. An empty composer is no place; from a place not in the
- * ring, the first attention forward and the last back; with none, nowhere. */
+/** Add the drafted composer before the host's ring. From outside, enter on the first or last
+ * conversation, falling back to the composer if it's the only member. */
 export function cycle(
   summaries: readonly Summary[],
   current: Name,
@@ -1101,10 +1113,10 @@ export function cycle(
   draft: string,
 ): Name | undefined {
   const drafted = draft.trim() !== "";
-  const attention = summaries.filter((summary) => summary.attention).map((summary) => summary.id);
-  const ring: readonly Name[] = drafted ? ["new", ...attention] : attention;
+  const conversations = summaries.filter(({ inRing }) => inRing).map(({ id }) => id);
+  const ring: readonly Name[] = drafted ? ["new", ...conversations] : conversations;
   const at = ring.indexOf(current);
-  if (at === -1) return attention.at(direction === 1 ? 0 : -1) ?? (drafted ? "new" : undefined);
+  if (at === -1) return conversations.at(direction === 1 ? 0 : -1) ?? (drafted ? "new" : undefined);
   return ring[(at + direction + ring.length) % ring.length];
 }
 

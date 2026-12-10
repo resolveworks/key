@@ -35,38 +35,20 @@ import { style } from "../src/theme.ts";
 import type { ThinkingDefaults } from "../src/thinking.ts";
 import type { TranscriptDelta, TranscriptSnapshot } from "../src/transcript-wire.ts";
 
-const summary = (id: number, attention: boolean, depth = 0, streaming = false): Summary => ({
+const summary = (id: number, fields: Partial<Summary> = {}): Summary => ({
   id,
   title: `task ${id}`,
   role: "root",
   cwd: "/key/repo",
-  depth,
-  streaming,
-  attention,
+  depth: 0,
+  streaming: false,
+  attention: false,
+  inRing: false,
+  ...fields,
 });
 
-/** A delegated child's conversation, as the host lists it: depth 1 under its root, its cwd the
- * worktree its name minted — elsewhere than the checkout it was cut from. */
-const child = (id: number, name: string, attention = false, streaming = false): Summary => ({
-  ...summary(id, attention, 1, streaming),
-  role: "worker",
-  title: name,
-  cwd: `/key/worktrees/${name}`,
-});
-
-/** A researcher's conversation, as the host lists it: depth 1 under its root, in the root's own
- * directory. */
-const researcherChild = (id: number, name: string, attention = false): Summary => ({
-  ...summary(id, attention, 1),
-  role: "researcher",
-  title: name,
-});
-
-// The host lists by root block, newest root first; only conversations that need a human join the
-// ring. The composer joins it too only while a trajectory is being written in it — an empty
-// `/new` is no place at all.
-const summaries = [summary(5, true), summary(4, false), summary(3, true), summary(1, true)];
-const draft = "fix the flaky test";
+const child = (id: number, name: string, fields: Partial<Summary> = {}): Summary =>
+  summary(id, { depth: 1, role: "worker", title: name, cwd: `/key/worktrees/${name}`, ...fields });
 
 const flash: ModelRef = { provider: "deepseek", modelId: "flash" };
 const chat: ModelRef = { provider: "deepseek", modelId: "chat" };
@@ -144,6 +126,7 @@ class Fixture {
   readonly app = new Hono();
   readonly requests: Logged[] = [];
   readonly conversations = new Map<number, Conversation>();
+  readonly summaryStates = new Map<number, Pick<Summary, "streaming" | "attention" | "inRing">>();
   selections: ModelSelections;
   thinking: Required<ThinkingDefaults> = { root: "high", worker: "high", researcher: "high" };
   modelDelay = 0;
@@ -243,15 +226,9 @@ class Fixture {
   }
 
   #summaries(): readonly Summary[] {
-    return [...this.conversations.values()].map((conversation) => ({
-      id: conversation.id,
-      title: `conversation ${conversation.id}`,
-      role: conversation.role,
-      cwd: conversation.cwd,
-      depth: 0,
-      streaming: false,
-      attention: false,
-    }));
+    return [...this.conversations.values()].map(({ id, role, cwd }) =>
+      summary(id, { title: `conversation ${id}`, role, cwd, ...this.summaryStates.get(id) }),
+    );
   }
 
   #routes(): void {
@@ -441,6 +418,7 @@ class Fixture {
       return c.body(null, 202);
     });
 
+    this.app.post("/api/conversations/:id/ack", (c) => c.body(null, 202));
     this.app.post("/api/conversations/:id/dequeue", (c) =>
       c.json({ messages: this.queuedMessages.splice(0) }),
     );
@@ -527,72 +505,73 @@ const openTranscript = async (terminal: FakeTerminal, screen: () => string): Pro
 };
 
 describe("cycle", () => {
-  test("a drafted composer leads the ring, then the conversations needing attention", () => {
-    expect(cycle(summaries, "new", 1, draft)).toBe(5); // forward from the composer: the newest attention
-    expect(cycle(summaries, "new", -1, draft)).toBe(1); // back from the composer: the oldest attention
-    expect(cycle(summaries, 1, 1, draft)).toBe("new"); // forward off the oldest wraps onto the composer
-    expect(cycle(summaries, 5, -1, draft)).toBe("new"); // back off the newest wraps onto the composer
+  const summaries = [
+    summary(5, { streaming: true, inRing: true }),
+    child(6, "six", { streaming: true }),
+    summary(4),
+    summary(3, { attention: true, inRing: true }),
+    summary(1, { attention: true, inRing: true }),
+  ];
+  const draft = "fix the flaky test";
+
+  test("a drafted composer leads the ring, wrapping in both directions", () => {
+    expect(cycle(summaries, "new", 1, draft)).toBe(5);
+    expect(cycle(summaries, "new", -1, draft)).toBe(1);
+    expect(cycle(summaries, 1, 1, draft)).toBe("new");
+    expect(cycle(summaries, 5, -1, draft)).toBe("new");
   });
 
-  test("from an attention conversation it steps to the attention neighbor, wrapping both ways", () => {
+  test("steps through the host's ordered ring, skipping summaries outside it", () => {
     expect(cycle(summaries, 5, 1, draft)).toBe(3);
     expect(cycle(summaries, 3, 1, draft)).toBe(1);
     expect(cycle(summaries, 3, -1, draft)).toBe(5);
     expect(cycle(summaries, 1, -1, draft)).toBe(3);
   });
 
-  test("the ring follows the list's order across root blocks", () => {
-    // Two root blocks, newest first: each root with an attention child beneath it.
-    const tree = [
-      summary(2, true),
-      child(5, "five", true),
-      summary(1, true),
-      child(3, "three", true),
+  test("membership is taken from inRing, not the status flags or role", () => {
+    const listed = [
+      summary(8, { streaming: true }),
+      child(4, "four", { inRing: true }),
+      summary(6, { attention: true }),
+      summary(5, { inRing: true }),
     ];
-    expect(cycle(tree, 5, 1, draft)).toBe(1); // off the newer block into the older one
-    expect(cycle(tree, 3, 1, draft)).toBe("new"); // off the oldest, onto the composer
+    expect(cycle(listed, "new", 1, "")).toBe(4);
+    expect(cycle(listed, 4, 1, "")).toBe(5);
+    expect(cycle(listed, 5, 1, "")).toBe(4);
   });
 
-  test("from a settled conversation it lands on the first attention forward, the last back", () => {
-    expect(cycle(summaries, 4, 1, "")).toBe(5);
-    expect(cycle(summaries, 4, -1, "")).toBe(1);
+  test("from outside the ring it lands on the first conversation forward, the last back", () => {
+    expect(cycle(summaries, 4, 1, draft)).toBe(5);
+    expect(cycle(summaries, 4, -1, draft)).toBe(1);
   });
 
-  test("an empty composer is no place: the ring is the attention conversations alone", () => {
-    expect(cycle(summaries, 1, 1, "")).toBe(5); // off the oldest wraps onto the newest
+  test("an empty composer is no place: only the host's ring remains", () => {
+    expect(cycle(summaries, 1, 1, "")).toBe(5);
     expect(cycle(summaries, 5, -1, "")).toBe(1);
-    expect(cycle(summaries, 3, 1, " ")).toBe(1); // whitespace is nothing typed
+    expect(cycle(summaries, 3, 1, " ")).toBe(1);
   });
 
-  test("a lone attention conversation is its own neighbor while the composer is empty", () => {
-    const lone = [summary(4, false), summary(3, true)];
+  test("a lone member is its own neighbor while the composer is empty", () => {
+    const lone = [summary(4), summary(3, { attention: true, inRing: true })];
     expect(cycle(lone, 3, 1, "")).toBe(3);
     expect(cycle(lone, 3, -1, "")).toBe(3);
   });
 
   test("a drafted composer alone is the whole ring: every step lands on it", () => {
-    const finished = [summary(2, false), summary(1, false)];
-    expect(cycle(finished, "new", 1, draft)).toBe("new");
-    expect(cycle(finished, 1, 1, draft)).toBe("new");
+    expect(cycle([summary(1)], "new", 1, draft)).toBe("new");
+    expect(cycle([summary(1)], 1, 1, draft)).toBe("new");
   });
 
-  test("nothing needs attention — nothing marked, nothing drafted — is nowhere to go", () => {
-    const finished = [summary(2, false), summary(1, false)];
-    expect(cycle(finished, 1, 1, "")).toBeUndefined();
-    expect(cycle(finished, "new", -1, "")).toBeUndefined();
+  test("with no host members or draft there is nowhere to go", () => {
+    expect(cycle([summary(1)], 1, 1, "")).toBeUndefined();
+    expect(cycle([summary(1)], "new", -1, "")).toBeUndefined();
     expect(cycle([], "new", 1, "")).toBeUndefined();
   });
 });
 
 describe("stepList", () => {
   // Three root blocks, newest first: roots 7, 2, and 1, each followed by its children.
-  const tree = [
-    summary(7, false),
-    child(6, "six"),
-    summary(2, false),
-    child(4, "four"),
-    summary(1, false),
-  ];
+  const tree = [summary(7), child(6, "six"), summary(2), child(4, "four"), summary(1)];
 
   test("n and e step one line, wrapping both ways", () => {
     expect(stepList(tree, 7, "line", 1)).toBe(6);
@@ -613,7 +592,7 @@ describe("stepList", () => {
   });
 
   test("a lone root block is its own neighbor: both ways land on its root", () => {
-    const one = [summary(3, false), child(2, "two")];
+    const one = [summary(3), child(2, "two")];
     expect(stepList(one, 2, "root", -1)).toBe(3);
     expect(stepList(one, 3, "root", 1)).toBe(3);
   });
@@ -631,7 +610,7 @@ describe("rows", () => {
 
   test("an idle root shows just its directory name and title, with no id or description column", () => {
     const cwd = join(homedir(), "Projects/key");
-    const listed = [{ ...summary(1234, false), cwd, title: "rework the /list rows" }];
+    const listed = [summary(1234, { cwd, title: "rework the /list rows" })];
     expect(rows(listed)).toEqual([
       { value: "1234", label: `${style.dim("key")}  rework the /list rows` },
     ]);
@@ -639,9 +618,9 @@ describe("rows", () => {
 
   test("root status colors the icon and directory name, and root titles still line up", () => {
     const listed = [
-      { ...summary(4, false, 0, true), cwd: "/key/elsewhere" },
-      summary(3, true),
-      summary(2, false),
+      summary(4, { cwd: "/key/elsewhere", streaming: true, attention: true, inRing: true }),
+      summary(3, { attention: true, inRing: true }),
+      summary(2),
     ];
     expect(labels(listed)).toEqual([
       `${style.success("● elsewhere")}  task 4`,
@@ -652,10 +631,10 @@ describe("rows", () => {
 
   test("each root names its directory, while delegates keep the indent and show their roles", () => {
     const listed = [
-      summary(9, false),
+      summary(9),
       child(10, "investigate-the-list"),
-      summary(3, false),
-      researcherChild(2, "does SelectList paint descriptions?"),
+      summary(3),
+      summary(2, { depth: 1, role: "researcher", title: "does SelectList paint descriptions?" }),
     ];
     expect(labels(listed)).toEqual([
       `${style.dim("repo")}  task 9`,
@@ -667,21 +646,19 @@ describe("rows", () => {
 
   test("delegated status colors the icon and role, but not the title", () => {
     const listed = [
-      summary(1, false),
-      child(2, "working", false, true),
-      { ...researcherChild(3, "researching"), streaming: true },
-      child(4, "asked", true),
+      summary(1),
+      child(2, "working", { streaming: true }),
+      summary(3, { depth: 1, role: "researcher", title: "researching", streaming: true }),
     ];
     expect(labels(listed)).toEqual([
       `${style.dim("repo")}  task 1`,
       `        ${style.success("● worker:")} working`,
       `        ${style.success("● researcher:")} researching`,
-      `        ${style.warning("! worker:")} asked`,
     ]);
   });
 
   test("a root without a directory has no label or place column", () => {
-    expect(labels([{ ...summary(1, false), cwd: undefined }])).toEqual(["task 1"]);
+    expect(labels([summary(1, { cwd: undefined })])).toEqual(["task 1"]);
   });
 
   test("an empty list is no rows at all", () => {
@@ -712,19 +689,19 @@ describe("freshCwd", () => {
 
 describe("inheritCwd", () => {
   test("a root hands its own directory", () => {
-    expect(inheritCwd([summary(1, true), child(2, "fix")], 1)).toBe("/key/repo");
+    expect(inheritCwd([summary(1), child(2, "fix")], 1)).toBe("/key/repo");
   });
 
   test("a child hands its root's directory, not its worktree", () => {
-    expect(inheritCwd([summary(1, true), child(2, "fix")], 2)).toBe("/key/repo");
+    expect(inheritCwd([summary(1), child(2, "fix")], 2)).toBe("/key/repo");
   });
 
   test("a child hands its own root's directory, not the newer block's", () => {
     const listed = [
-      { ...summary(9, true), cwd: "/key/other" },
+      summary(9, { cwd: "/key/other" }),
       child(10, "late"),
-      summary(1, false),
-      child(2, "fix", true),
+      summary(1),
+      child(2, "fix"),
       child(3, "also"),
     ];
     expect(inheritCwd(listed, 3)).toBe("/key/repo");
@@ -732,7 +709,7 @@ describe("inheritCwd", () => {
   });
 
   test("a conversation the host never listed hands nothing", () => {
-    expect(inheritCwd([summary(1, true)], 7)).toBeUndefined();
+    expect(inheritCwd([summary(1)], 7)).toBeUndefined();
   });
 });
 
@@ -784,6 +761,60 @@ test("/new accepts a quoted host completion and a failed launch leaves the promp
     const [run] = fixture.requestsTo("POST", "/api/conversations");
     expect(JSON.parse(run.body)).toEqual({ prompt: "keep this draft", cwd: "/key/my project" });
     expect(screen()).toContain("keep this draft");
+  } finally {
+    session.close();
+    await fixture.close();
+    cwd.mockRestore();
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("a run stays in the ring until /ack, which posts no body and leaves the view open", async () => {
+  const project = mkdtempSync(join(tmpdir(), "key-client-"));
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(project);
+  const fixture = new Fixture();
+  fixture.summaryStates.set(1, { streaming: true, attention: true, inRing: true });
+  const path = "/api/conversations/1/ack";
+  const draft = "fix the flaky test";
+  await fixture.start();
+  const { terminal, session, screen } = await launch(fixture);
+  try {
+    await press(terminal, "\x0c");
+    await until(() => /● repo\s+conversation 1/.test(screen()), "the running marker");
+    await press(terminal, "\x0c");
+    await press(terminal, draft);
+    await press(terminal, "\x19");
+    await until(() => screen().includes("empty transcript"), "the running conversation");
+
+    fixture.summaryStates.set(1, { streaming: false, attention: true, inRing: true });
+    await press(terminal, "\x0c");
+    await until(() => /! repo\s+conversation 1/.test(screen()), "the acknowledgment marker");
+    await press(terminal, "\x0f");
+    expect(screen()).toContain(draft);
+    await press(terminal, "\x19");
+    await until(() => screen().includes("empty transcript"), "the settled conversation");
+    expect(fixture.requestsTo("POST", path)).toEqual([]);
+
+    const before = screen();
+    await press(terminal, "/ack");
+    await press(terminal, "\r");
+    await until(() => fixture.requestsTo("POST", path).length === 1, "the acknowledgment request");
+    expect(fixture.requestsTo("POST", path)).toEqual([{ method: "POST", path, search: "", body: "" }]);
+    expect(screen()).toBe(before);
+
+    await press(terminal, "\x0c");
+    expect(screen()).toMatch(/! repo\s+conversation 1/);
+    fixture.summaryStates.delete(1);
+    await until(
+      () => screen().includes("conversation 1") && !screen().includes("! repo"),
+      "the host's acknowledged summary",
+    );
+    await press(terminal, "\x0c");
+    await until(() => screen().includes("empty transcript"), "the same open conversation");
+    await press(terminal, "\x19");
+    expect(screen()).toContain(draft);
+    await press(terminal, "\x19");
+    expect(screen()).toContain(draft);
   } finally {
     session.close();
     await fixture.close();
