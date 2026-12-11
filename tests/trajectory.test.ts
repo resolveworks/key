@@ -74,6 +74,38 @@ describe("transcript", () => {
     expect(titled({ query: "fallback" })).toContain("tool fallback");
   });
 
+  it.each<{ args: JsonObject; title: string }>([
+    {
+      args: { description: " \tInvestigate transcript reconnects\n", role: " researcher " },
+      title: "delegate researcher: Investigate transcript reconnects",
+    },
+    {
+      args: { role: "worker", description: "Fix transcript reconnects" },
+      title: "delegate worker: Fix transcript reconnects",
+    },
+    { args: { role: "worker" }, title: "delegate worker" },
+    { args: { role: "worker", description: " \t\n" }, title: "delegate worker" },
+    { args: { role: "worker", description: 42 }, title: "delegate worker" },
+    { args: { description: "Fix reconnects" }, title: "delegate Fix reconnects" },
+    { args: { role: " \t", description: "Fix reconnects" }, title: "delegate Fix reconnects" },
+    { args: { role: 42, description: "Fix reconnects" }, title: "delegate Fix reconnects" },
+    { args: {}, title: "delegate" },
+    { args: { role: " \t", description: "" }, title: "delegate" },
+    { args: { role: 42, description: null }, title: "delegate" },
+  ])("running and settled delegate calls show '$title' for $args", ({ args, title }) => {
+    const delegation = call(1, "delegate", {
+      prompt: "Full assignment not meant for the title",
+      name: "reconnects",
+      ...args,
+    });
+    const visible = (entries: EntryRecord[]): string[] =>
+      lines(view(entries))
+        .map((row) => row.trim())
+        .filter(Boolean);
+    expect(visible([delegation])).toEqual([title]);
+    expect(visible([delegation, result(2, "delegate", "ok")])).toEqual([title, "ok"]);
+  });
+
   it("an edit renders its diff, each line painted by what it does", () => {
     const rows = transcript(
       view([

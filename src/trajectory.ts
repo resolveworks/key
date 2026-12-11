@@ -205,14 +205,24 @@ function toolBox(slot: Call, isError = false): Component {
 
 /** `name argument`: the identifying argument, dimmed. */
 function toolTitle(name: string, args: unknown): string {
-  const first =
-    args !== null && typeof args === "object"
-      ? firstString(args as Record<string, unknown>)
-      : undefined;
-  if (first === undefined) return style.bold(name);
-  const oneLine = shortenHome(first).replace(/\s+/g, " ").trim();
+  const argument = titleArgument(name, args);
+  if (argument === undefined) return style.bold(name);
+  const oneLine = shortenHome(argument).replace(/\s+/g, " ").trim();
   const preview = oneLine.length > 100 ? `${oneLine.slice(0, 97)}…` : oneLine;
   return `${style.bold(name)} ${style.dim(preview)}`;
+}
+
+function titleArgument(name: string, args: unknown): string | undefined {
+  if (args === null || typeof args !== "object") return undefined;
+  const fields = args as Record<string, unknown>;
+  if (name !== "delegate") return firstString(fields);
+  const role = nonblankString(fields.role);
+  const description = nonblankString(fields.description);
+  return role && description ? `${role}: ${description}` : (role ?? description);
+}
+
+function nonblankString(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
 /** The argument a call is best identified by: a shell command, a path, a pattern, else its first string. */
