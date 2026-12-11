@@ -1,5 +1,5 @@
-// The footer: the directory the transcript runs in, and beneath it what the run has
-// spent — tokens, cache hits, cost — against the model's context window, with the model on the right.
+// The footer: the transcript's directory beside the attention ring count, then its spend
+// against the context window beside the model.
 
 import { homedir } from "node:os";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -101,6 +101,7 @@ type Shown = {
  * with none, nothing is drawn — `watch` the open transcript, and `render` draws the one state.
  */
 export class Footer implements Component {
+  ringCount?: number;
   #shown: Shown | undefined;
 
   /** Nothing is cached: the stats are derived from the view the client hands in every frame. */
@@ -125,10 +126,13 @@ export class Footer implements Component {
     if (shown === undefined) return [];
     const { open } = shown;
     const branch = open?.stats.branch;
-    const place = `${style.dim(shortenHome(shown.cwd))}${
-      branch === undefined ? "" : style.dim(` (${branch})`)
-    }`;
-    const lines = [truncateToWidth(place, width, style.dim("..."))];
+    const place = `${shortenHome(shown.cwd)}${branch === undefined ? "" : ` (${branch})`}`;
+    const ring =
+      this.ringCount === undefined ? "" : truncateToWidth(`${this.ringCount} in ring`, width);
+    const ringWidth = visibleWidth(ring);
+    const path = truncateToWidth(place, width - ringWidth - (ring ? 2 : 0));
+    const space = ring ? width - visibleWidth(path) - ringWidth : 0;
+    const lines = [style.dim(`${path}${" ".repeat(space)}${ring}`)];
     const left = open === undefined ? "" : this.#spent(open);
     if (left === "" && shown.agent === undefined) return lines;
     const leftWidth = visibleWidth(left);

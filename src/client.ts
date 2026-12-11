@@ -141,6 +141,7 @@ export async function open(
   /** Every view's unsent text; a swap exchanges them, so a draft never follows its typist. */
   const drafts = new Map<Name, string>();
   let summaries: readonly Summary[] = [];
+  let receivedSummaries = false;
   let view: TranscriptView | undefined;
   let watchError: string | undefined;
   let stats: Stats | undefined;
@@ -294,6 +295,7 @@ export async function open(
   /** View = f(state). */
   const render = (): void => {
     syncWatch();
+    footer.ringCount = receivedSummaries ? attentionRing(summaries).length : undefined;
     if (mode.kind === "list") {
       const page = mode;
       hidePrompt();
@@ -1013,11 +1015,10 @@ export async function open(
   // The first summaries are the verdict on the cursor: a stale cursor must land on a fresh
   // trajectory, never a dead view. Every frame after only refreshes the screen.
   const cursor = loadCursor();
-  let restored = false;
   const stopSummaries = follow<readonly Summary[]>(client.api.conversations.$url(), (next) => {
     summaries = next;
-    if (!restored) {
-      restored = true;
+    if (!receivedSummaries) {
+      receivedSummaries = true;
       if (cursor !== undefined && summaries.some((summary) => summary.id === cursor))
         swap({ kind: "transcript", id: cursor });
     }
@@ -1101,13 +1102,16 @@ function statusLabel({ streaming, attention }: Summary, label: string): string {
   return style.dim(label);
 }
 
+const attentionRing = (summaries: readonly Summary[]): number[] =>
+  summaries.filter(({ attention }) => attention).map(({ id }) => id);
+
 /** Cycle through conversations awaiting acknowledgment, entering at either end from outside. */
 export function cycle(
   summaries: readonly Summary[],
   current: number | undefined,
   direction: 1 | -1,
 ): number | undefined {
-  const ring = summaries.filter(({ attention }) => attention).map(({ id }) => id);
+  const ring = attentionRing(summaries);
   const at = current === undefined ? -1 : ring.indexOf(current);
   if (at === -1) return ring.at(direction === 1 ? 0 : -1);
   return ring[(at + direction + ring.length) % ring.length];

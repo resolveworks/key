@@ -110,8 +110,9 @@ describe("footer", () => {
     expect(spent.cost.total).toBeCloseTo(0.0017);
   });
 
-  test("two dim lines: where it runs, and what it spent against the window", () => {
+  test("two dim lines: the place and ring, then the spend and model", () => {
     const footer = new Footer();
+    footer.ringCount = 12;
     const entries = [asked("fix the footer"), answered(1200, 8600)];
     footer.watch(
       view(entries, "/key/repo"),
@@ -122,25 +123,18 @@ describe("footer", () => {
       9800,
     );
     const [place, spent] = footer.render(100);
-    expect(place).toContain("/key/repo");
-    expect(place).toContain("(main)");
+    expect(stripTerminalSequences(place)).toBe(`${"/key/repo (main)".padEnd(90)}12 in ring`);
     expect(spent).toContain("↑1.2k");
     expect(spent).toContain("7.7%/128k");
     expect(stripTerminalSequences(spent)).toMatch(/deepseek-flash • high$/);
     expect(visibleWidth(spent)).toBe(100);
   });
 
-  test("the place line carries the place alone", () => {
+  test("the place gives up space to the ring count on a narrow terminal", () => {
     const footer = new Footer();
-    footer.watch(
-      view([asked("fix the footer test flake\n\nthen the rest")]),
-      {
-        contextWindow: 128_000,
-      },
-      0,
-    );
-    const [place] = footer.render(100);
-    expect(stripTerminalSequences(place)).toBe("/key/repo");
+    footer.ringCount = 0;
+    footer.show("/key/repo/long/path");
+    expect(footer.render(18).map(stripTerminalSequences)).toEqual(["/key...  0 in ring"]);
   });
 
   test("a fresh trajectory names where it would run and nothing it has spent", () => {
@@ -173,6 +167,7 @@ describe("footer", () => {
 
   test("the selector owns the whole screen: showing no place, the footer draws nothing", () => {
     const footer = new Footer();
+    footer.ringCount = 1;
     footer.show("/key/repo");
     footer.show(undefined);
     expect(footer.render(80)).toEqual([]);

@@ -746,10 +746,11 @@ test("a result stays in the ring until /ack, which posts no body and keeps it op
   try {
     await press(terminal, "\x0c");
     await until(() => /● repo\s+conversation 1/.test(screen()), "the running marker");
+    expect(screen()).not.toContain("in ring");
     await press(terminal, "\x0c");
     await press(terminal, "/new /key/repo");
     await press(terminal, "\r");
-    await until(() => screen().includes("/key/repo"), "the composer in the conversation's cwd");
+    await until(() => /^\/key\/repo +0 in ring$/m.test(screen()), "the composer's empty ring");
     await press(terminal, draft);
     await press(terminal, "\x19");
     expect(screen()).toContain(draft);
@@ -758,8 +759,10 @@ test("a result stays in the ring until /ack, which posts no body and keeps it op
     await press(terminal, "\x0c");
     await until(() => /! repo\s+conversation 1/.test(screen()), "the acknowledgment marker");
     await press(terminal, "\x0c");
+    expect(screen()).toMatch(/^\/key\/repo +1 in ring$/m);
     await press(terminal, "\x19");
     await until(() => screen().includes("empty transcript"), "the settled conversation");
+    expect(screen()).toMatch(/^\/key\/repo +1 in ring$/m);
     await press(terminal, "\x0f");
     expect(screen()).toContain("empty transcript");
     expect(fixture.requestsTo("POST", path)).toEqual([]);
@@ -773,15 +776,9 @@ test("a result stays in the ring until /ack, which posts no body and keeps it op
     ]);
     expect(screen()).toBe(before);
 
-    await press(terminal, "\x0c");
-    expect(screen()).toMatch(/! repo\s+conversation 1/);
     fixture.summaryStates.delete(1);
-    await until(
-      () => screen().includes("conversation 1") && !screen().includes("! repo"),
-      "the host's acknowledged summary",
-    );
-    await press(terminal, "\x0c");
-    await until(() => screen().includes("empty transcript"), "the same open conversation");
+    await until(() => screen().includes("0 in ring"), "the host's acknowledged summary");
+    expect(screen()).toContain("empty transcript");
     await press(terminal, "\x19");
     expect(screen()).toContain("empty transcript");
 
