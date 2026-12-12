@@ -7,8 +7,8 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { dataDir } from "../src/config.ts";
+import { CONTEXT_MOUNTS, HOST, RECALL } from "../src/context.ts";
 import { noAnswer } from "../src/git.ts";
-import { RECALL, RECALL_MOUNTS } from "../src/recall.ts";
 import { loadSandboxManifest, sandboxCommand, sandboxEnv } from "../src/sandbox.ts";
 import { fakeGit, setGitCheckout } from "./git.ts";
 
@@ -179,26 +179,28 @@ describe("sandboxCommand", () => {
     );
   });
 
-  test("mounts the recall guide and installed record types together inside the private home", () => {
+  test("mounts Key context and installed record types read-only in the private home", () => {
     const command = sandboxCommand(
-      temp("key-sandbox-recall-"),
+      temp("key-sandbox-context-"),
       daemon,
       { mount: [] },
       temp("key-sandbox-tmp-"),
       false,
     );
     const privateHome = indexOf(command, "--tmpfs", home);
-    const [[guide, guidePath], [durable, durablePath], [ai, aiPath]] = RECALL_MOUNTS;
-
-    expect(RECALL).toContain(guidePath);
-    expect(indexOf(command, "--ro-bind", guide, guidePath)).toBeGreaterThan(privateHome);
-    expect(indexOf(command, "--ro-bind", durable, durablePath)).toBeGreaterThan(privateHome);
-    expect(indexOf(command, "--ro-bind", ai, aiPath)).toBeGreaterThan(privateHome);
-    expect([guidePath, durablePath, aiPath]).toEqual([
-      join(home, ".key-recall", "RECALL.md"),
-      join(home, ".key-recall", "pi-durable.d.ts"),
-      join(home, ".key-recall", "pi-ai.d.ts"),
+    for (const [source, destination] of CONTEXT_MOUNTS) {
+      expect(indexOf(command, "--ro-bind", source, destination)).toBeGreaterThan(privateHome);
+    }
+    const [[guide, recallPath], [host, hostPath], [durable], [ai]] = CONTEXT_MOUNTS;
+    expect(RECALL).toContain(recallPath);
+    expect(HOST).toContain(hostPath);
+    expect(CONTEXT_MOUNTS.map(([, path]) => path)).toEqual([
+      join(home, ".key", "RECALL.md"),
+      join(home, ".key", "HOST.md"),
+      join(home, ".key", "pi-durable.d.ts"),
+      join(home, ".key", "pi-ai.d.ts"),
     ]);
+    expect(readFileSync(host, "utf8")).toContain("curl");
     const instructions = readFileSync(guide, "utf8");
     expect(instructions).toContain("pi-durable.d.ts");
     expect(instructions).toContain("pi-ai.d.ts");

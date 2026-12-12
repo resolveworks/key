@@ -1,5 +1,5 @@
 // The host: one process owns the Session on SQLite and serves the transcripts over HTTP+SSE.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +66,7 @@ import {
   type ModelSelections,
   type ModelTarget,
   modelConfiguration,
+  modelDefault,
   modelKey,
   modelName,
   modelTarget,
@@ -78,13 +79,11 @@ import {
 } from "./models.ts";
 import { loadSandboxManifest, type SandboxManifest, sandboxEnv } from "./sandbox.ts";
 import {
-  createRoot,
+  AGENT_INSTRUCTIONS,
   delegationOf,
   keySystem,
   RESEARCHER_INSTRUCTIONS,
-  type RootInput,
   rootTools,
-  startRoot,
 } from "./system.ts";
 import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } from "./thinking.ts";
 
@@ -114,6 +113,12 @@ const OpeningPrompt = defineTask<string, { phase: "admit" }, null>({
   abort: (_task, runtime, context) =>
     runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
+
+type RootOptions = {
+  readonly cwd: string;
+  readonly model?: ModelRef;
+  readonly thinkingLevel?: ModelThinkingLevel;
+};
 
 /** What the host runs on, resolved before the host is constructed. */
 export type HostOptions = {
@@ -487,10 +492,35 @@ export class Host {
     return provider.getSuggestions([text], 0, text.length, { signal, force });
   }
 
-  createConversation(
-    input: RootInput,
-  ): Promise<{ conversation: ConversationId } & ModelConfiguration> {
-    return startRoot(this.#harness, this.#options.models, input, context);
+  async #createRoot(
+    tx: Tx,
+    catalog: ReadonlySet<string>,
+    { cwd: path, model: requested, thinkingLevel }: RootOptions,
+  ) {
+    if (thinkingLevel !== undefined && requested === undefined)
+      throw new Error("thinkingLevel requires a model");
+    const cwd = hostPath(path);
+    if (!statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
+    const { models } = this.#options;
+    if (requested !== undefined) requireAvailable(models, catalog, requested);
+    const model =
+      requested ??
+      modelDefault("root", effectiveSelection((await tx.doc(ModelPreferencesDoc)).root, catalog));
+    const configuration = await modelConfiguration(tx, models, model, "root", thinkingLevel);
+    const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+    await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
+    return { conversation: id, ...configuration };
+  }
+
+  async createConversation({ prompt, ...options }: RootOptions & { prompt: string }) {
+    const catalog = await this.#catalog();
+    const root = await this.#harness.commit(
+      (tx) => this.#createRoot(tx, catalog, options),
+      context,
+    );
+    const conversation = await this.#conversation(root.conversation);
+    await conversation.submit({ type: "input", content: prompt }, context);
+    return root;
   }
 
   /** Fork a conversation at an entry: an independent root that inherits the history up to and
@@ -606,7 +636,7 @@ export class Host {
       "Instructions from .key/propose.md:",
       instructions,
     ].join("\n\n");
-    const root = await createRoot(tx, this.#options.models, await this.#catalog(), { cwd });
+    const root = await this.#createRoot(tx, await this.#catalog(), { cwd });
     await tx.createTask(OpeningPrompt, prompt, {
       ownership: { kind: "conversation" },
       conversationId: root.conversation,

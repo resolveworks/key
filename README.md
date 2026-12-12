@@ -62,15 +62,10 @@ changes on its own branch in a Git worktree; a researcher investigates the
 project read-only. Both report back to the conversation you started, and you
 can open their transcripts from the conversation list.
 
-A top-level agent can also use `start_conversation({ cwd, prompt })` to start
-independent work in the same or another project. It sends a self-contained
-first prompt using the target directory’s normal sandbox and instructions and
-the current main-conversation model and thinking defaults. The new conversation
-inherits no transcript, appears in the attention ring, and the tool returns
-its ID without waiting for an answer.
-
-Agents can [look up past conversations](recall/RECALL.md) when they need to
-know what was discussed, decided, or tried before.
+Agents can [look up past conversations](context/RECALL.md) to recall what was
+previously discussed, decided, or tried. When you ask the main agent to
+operate Key on your behalf, it can [use the host API](context/HOST.md) like
+any other client. For its own subagent work, it uses `delegate`.
 
 ## Try it locally
 

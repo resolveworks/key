@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, FauxProviderHandle, FauxResponseStep } from "@earendil-works/pi-ai";
 import {
@@ -11,21 +10,14 @@ import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import {
   AgentDoc,
   type ConversationRecord,
-  defineExtension,
   type EntryRecord,
   type Harness,
   MemoryStorage,
-  wrapTool,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Git } from "../src/git.ts";
 import { ModelPreferencesDoc, type ModelSelection } from "../src/models.ts";
-import {
-  RESEARCHER_INSTRUCTIONS,
-  rootTools,
-  StartConversation,
-  WORKER_INSTRUCTIONS,
-} from "../src/system.ts";
+import { RESEARCHER_INSTRUCTIONS, rootTools, WORKER_INSTRUCTIONS } from "../src/system.ts";
 import { fakeGit, gitCalls, resetGit } from "./git.ts";
 import {
   entries,
@@ -272,72 +264,16 @@ describe("foreground children", () => {
         .flatMap((entry) => entry.model ?? [])
         .flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []))
         .map(({ name }) => name);
-    expect(tools(transcript)).toEqual(expect.arrayContaining(["delegate", "start_conversation"]));
-    const childTools = tools(await entries(harness, children[0].id));
-    expect(childTools).toContain("read");
-    expect(childTools).not.toContain("delegate");
-    expect(childTools).not.toContain("start_conversation");
+    const child = await entries(harness, children[0].id);
+    expect(tools(transcript)).toContain("delegate");
+    expect(shownSections(transcript).host).toContain("HOST.md");
+    expect(tools(child)).toContain("read");
+    expect(tools(child)).not.toContain("delegate");
+    expect(shownSections(child).host).toBeUndefined();
     expect((await harness.snapshot(AgentDoc, children[0].id, context))?.extensions).toEqual({
       remove: ["root-tools"],
     });
   });
-});
-
-it("replays start_conversation without creating a second root or input", async () => {
-  const setup = keySetup();
-  const storage = new ReopenableStorage();
-  const admitted = Promise.withResolvers<void>();
-  const pause = defineExtension({
-    name: "pause-start",
-    wraps: [
-      wrapTool(StartConversation, (tool) => ({
-        ...tool,
-        async execute(input, api, context) {
-          await tool.execute(input, api, context);
-          const signal = context.abortSignal;
-          if (signal === undefined) throw new Error("tool invoked without an abort signal");
-          admitted.resolve();
-          await once(signal, "abort");
-          throw signal.reason;
-        },
-      })),
-    ],
-  });
-  setup.registry.install(pause);
-  opened = await openKey(storage, setup);
-  await opened.commit(async (tx) => {
-    (await tx.doc(ModelPreferencesDoc)).root = { scope: [], default: MODEL };
-  }, context);
-  const launch = fauxToolCall("start_conversation", { cwd: process.cwd(), prompt: "New work" });
-  setup.faux.setResponses([fauxAssistantMessage(launch, { stopReason: "toolUse" }), turn("done")]);
-  const caller = await run(opened, "Launch new work");
-  await admitted.promise;
-  const { items } = await opened.commit((tx) => tx.scanConversations({}, 10), context);
-  const target = items.find(({ id }) => id !== caller.conversation);
-  if (target === undefined) throw new Error("no new root");
-  await opened.close(context);
-
-  setup.registry.uninstall(pause);
-  opened = await openKey(storage.reopen(), setup);
-  setup.faux.setResponses([turn("done"), turn("done")]);
-  opened.resume();
-  const resumed = await opened.submission(caller.submission.id, context);
-  expect((await resumed?.wait(context))?.status).toBe("done");
-  const transcript = await entries(opened, caller.conversation);
-  expect(transcript.find(({ kind }) => kind === "pi.tool-result")?.model?.[0]).toMatchObject({
-    isError: false,
-    details: { conversationId: target.id },
-  });
-  expect((await opened.commit((tx) => tx.scanConversations({}, 10), context)).items).toHaveLength(
-    2,
-  );
-  const inputs = await storage.scanSubmissions(
-    { conversationId: target.id },
-    10,
-    undefined,
-    context,
-  );
-  expect(inputs.items).toHaveLength(1);
 });
 
 describe("delegation models", () => {
