@@ -21,6 +21,7 @@ for stored history use [recall](RECALL.md).
 - Check the target ID before messaging another conversation. A message can steer a
   running agent and appears as user input. Identify yourself and your conversation ID
   in the message; distinguish the user's instructions from your own suggestions.
-- Acknowledging a result can trigger a new proposal. Reading it does not.
+- In a directory with `.key/propose.md`, acknowledging or aborting can leave the project idle
+  and start a new proposal. Reading a result does not.
 - If a request is interrupted, check what happened before retrying. Repeating a POST
   can duplicate work.

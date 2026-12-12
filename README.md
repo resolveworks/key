@@ -36,14 +36,18 @@ run does not create attention, and any earlier result still awaits explicit
 acknowledgment. Answers and unexpected failures in top-level runs require
 acknowledgment. Opening or replying to a conversation does not acknowledge it.
 
-Put proposal instructions in `.key/propose.md` in the exact working
-directory of a conversation to opt in. When an explicit `/ack` clears a
-top-level result and no work or unacknowledged results remain in that
-directory, the host starts a new top-level conversation to propose work,
-using that file and the acknowledged result as context. Abort does not
-trigger a proposal, and a blocked acknowledgment is not retried. Proposals
-are ordinary conversations: acknowledging one can start another, unless
-work you've started or another unacknowledged result blocks it.
+Put instructions in `.key/propose.md` in a conversation's exact working
+directory to keep that project active. Whenever there is neither work in
+progress nor a top-level result awaiting acknowledgment there, Key starts
+a new top-level conversation with those instructions. Proposals are ordinary
+conversations. Aborting the only active proposal starts another if nothing
+needs attention. Remove the file to stop new proposals; this doesn't cancel
+existing work.
+
+Key checks all known working directories at startup and the affected
+directories when tasks finish or results are acknowledged. It doesn't watch
+the filesystem: adding the file to an idle project takes effect at the next
+check.
 
 For an existing conversation, send `{model: {provider, modelId}, level}` to
 `POST /api/conversations/:id/thinking`. The host rejects unsupported levels

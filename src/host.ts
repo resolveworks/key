@@ -118,6 +118,7 @@ const OpeningPrompt = defineTask<string, { phase: "admit" }, null>({
 });
 
 type RootOptions = {
+  readonly prompt: string;
   readonly cwd: string;
   readonly model?: ModelRef;
   readonly thinkingLevel?: ModelThinkingLevel;
@@ -444,9 +445,9 @@ export class Host {
       context,
     );
 
+    await this.#reconcile();
     await this.#publish();
-    // Durable forbids Session calls inside the observer. Queue reads in order so a quick
-    // start/stop compares against the row the start actually published.
+    // Durable forbids Session calls inside the observer. Process commits in order outside it.
     this.#observation = this.#harness.observeCommits({
       advance: ({ changes }) => {
         this.#published = this.#published.then(() => this.#refresh(changes));
@@ -503,7 +504,7 @@ export class Host {
   async #createRoot(
     tx: Tx,
     catalog: ReadonlySet<string>,
-    { cwd: path, model: requested, thinkingLevel }: RootOptions,
+    { cwd: path, model: requested, thinkingLevel, prompt }: RootOptions,
   ) {
     if (thinkingLevel !== undefined && requested === undefined)
       throw new Error("thinkingLevel requires a model");
@@ -517,17 +518,22 @@ export class Host {
     const configuration = await modelConfiguration(tx, models, model, "root", thinkingLevel);
     const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
     await configure(tx, id, { ...configuration, cwd, instructions: AGENT_INSTRUCTIONS });
-    return { conversation: id, ...configuration };
+    // A new root counts as work even before Durable can admit its first input.
+    const opening = await tx.createTask(OpeningPrompt, prompt, {
+      ownership: { kind: "conversation" },
+      conversationId: id,
+    });
+    return { conversation: id, ...configuration, opening };
   }
 
-  async createConversation({ prompt, ...options }: RootOptions & { prompt: string }) {
+  async createConversation(options: RootOptions) {
     const catalog = await this.#catalog();
-    const root = await this.#harness.commit(
+    const { opening, ...root } = await this.#harness.commit(
       (tx) => this.#createRoot(tx, catalog, options),
       context,
     );
-    const conversation = await this.#conversation(root.conversation);
-    await conversation.submit({ type: "input", content: prompt }, context);
+    const { outcome } = (await this.#harness.waitForTask(opening, context)).state;
+    if (outcome.status !== "completed") throw new Error(JSON.stringify(outcome));
     return root;
   }
 
@@ -596,70 +602,78 @@ export class Host {
 
   async acknowledge(conversationId: number): Promise<void> {
     const id = conversationId as ConversationId;
-    const proposal = await this.#harness.commit(async (tx) => {
-      const source = await tx.conversation(id);
-      if (source === undefined) throw new Error(`no conversation #${id}`);
+    await this.#harness.commit(async (tx) => {
+      if (!(await tx.conversation(id))) throw new Error(`no conversation #${id}`);
       const { run } = await tx.doc(LiveDoc, id);
-      // Check peers before the ack write; the source's outstanding result is the one we're clearing.
-      const proposed =
-        source.owner === undefined && run === undefined ? await this.#propose(tx, id) : undefined;
       await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
-      return proposed;
     }, context);
-    await this.#publish(proposal === undefined ? [id] : [id, proposal]);
+    await this.#published;
   }
 
-  async #propose(tx: Tx, source: ConversationId): Promise<ConversationId | undefined> {
-    const { cwd } = await tx.doc(AgentDoc, source);
-    if (cwd === undefined) return;
-    const result = await outstandingResult(tx, this.#options.storage, source);
-    if (result === undefined) return;
-
-    const file = join(cwd, ".key/propose.md");
-    const instructions = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    if (instructions === undefined) return;
-
-    // Include work that has no model run yet, such as a root waiting for its opening prompt.
-    for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
-      for await (const task of scan((cursor) => tx.scanTasks({ status }, SCAN_PAGE_SIZE, cursor))) {
-        if ((await tx.doc(AgentDoc, task.conversationId)).cwd === cwd) return;
+  /** A settlement or acknowledgment tells us where to look, not whether to propose. On
+   * startup check every known directory, including work that settled before a crash. */
+  async #reconcile(ids?: Iterable<ConversationId>): Promise<void> {
+    await this.#harness.commit(async (tx) => {
+      const directories = new Set<string>();
+      for await (const { id } of conversations(tx, ids)) {
+        // Most terminal tasks are just one step of an ongoing run.
+        if ((await tx.doc(LiveDoc, id)).run !== undefined) continue;
+        const { cwd } = await tx.doc(AgentDoc, id);
+        if (cwd !== undefined) directories.add(cwd);
       }
-    }
-    for await (const { id, owner } of scan((cursor) =>
-      tx.scanConversations({}, SCAN_PAGE_SIZE, cursor),
-    )) {
-      if (owner !== undefined || id === source) continue;
-      if ((await tx.doc(AgentDoc, id)).cwd !== cwd) continue;
-      if ((await outstandingResult(tx, this.#options.storage, id)) !== undefined) return;
-    }
+      const idle = new Map<string, string>();
+      for (const cwd of directories) {
+        const file = join(cwd, ".key/propose.md");
+        const instructions = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (instructions !== undefined) idle.set(cwd, instructions);
+      }
+      if (!idle.size) return;
 
-    const reference =
-      result.answer === undefined
-        ? `input entry #${result.entry} (ended without an answer: ${result.reason})`
-        : `answer entry #${result.answer}`;
-    const prompt = [
-      `Propose next work after conversation #${source}`,
-      `Use recall to inspect the acknowledged result in conversation #${source}, ${reference}.`,
-      "Propose work for the user to review; do not implement it or start implementation.",
-      "Instructions from .key/propose.md:",
-      instructions,
-    ].join("\n\n");
-    const root = await this.#createRoot(tx, await this.#catalog(), { cwd });
-    await tx.createTask(OpeningPrompt, prompt, {
-      ownership: { kind: "conversation" },
-      conversationId: root.conversation,
-    });
-    return root.conversation;
+      for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
+        for await (const task of scan((cursor) =>
+          tx.scanTasks({ status }, SCAN_PAGE_SIZE, cursor),
+        )) {
+          const { cwd } = await tx.doc(AgentDoc, task.conversationId);
+          if (cwd !== undefined) idle.delete(cwd);
+          if (!idle.size) return;
+        }
+      }
+      for await (const { id, owner } of scan((cursor) =>
+        tx.scanConversations({ order: "descending" }, SCAN_PAGE_SIZE, cursor),
+      )) {
+        if (owner !== undefined) continue;
+        const { cwd } = await tx.doc(AgentDoc, id);
+        if (cwd === undefined || !idle.has(cwd)) continue;
+        if (await hasAttention(tx, this.#options.storage, id)) idle.delete(cwd);
+        if (!idle.size) return;
+      }
+
+      const catalog = await this.#catalog();
+      for (const [cwd, instructions] of idle) {
+        const prompt = [
+          "Propose next work for this project",
+          "Propose work for the user to review; do not implement it or start implementation.",
+          "Instructions from .key/propose.md:",
+          instructions,
+        ].join("\n\n");
+        await this.#createRoot(tx, catalog, { cwd, prompt });
+      }
+    }, context);
   }
 
-  /** A tool's progress is not a list change. Roots appear with their first input; forks and
-   * acknowledgments publish explicitly because neither needs to start a run. */
+  /** Roots appear with their first input; forks publish explicitly. */
   async #refresh(changes: readonly CommitChange[]): Promise<void> {
     const ids = new Set<ConversationId>();
+    const settled = new Set<ConversationId>();
     for (const change of changes) {
-      if (change.type === "conversation" && change.value.owner !== undefined) {
+      if (change.type === "task" && change.value.state.status === "terminal") {
+        settled.add(change.value.conversationId);
+      } else if (change.type === "entry" && AckEntry.is(change.value)) {
+        settled.add(change.value.conversationId);
+        ids.add(change.value.conversationId);
+      } else if (change.type === "conversation" && change.value.owner !== undefined) {
         ids.add(change.value.id);
       } else if (change.type === "submission" && change.value.type === "input") {
         const { conversationId, entry } = change.value;
@@ -679,6 +693,7 @@ export class Host {
       }
     }
     if (ids.size > 0) await this.#publish(ids);
+    if (settled.size > 0) await this.#reconcile(settled);
   }
 
   /** Only startup reads the whole store. Keep the owner edges for ordering, not on the wire. */
@@ -696,8 +711,7 @@ export class Host {
           title: delegation?.description ?? (await opening(tx, id)),
           cwd: (await tx.doc(AgentDoc, id)).cwd,
           streaming: live.run !== undefined,
-          attention:
-            !owner && (await outstandingResult(tx, this.#options.storage, id)) !== undefined,
+          attention: !owner && (await hasAttention(tx, this.#options.storage, id)),
         });
       }
       return rows;
@@ -771,7 +785,7 @@ async function opening(tx: Tx, id: ConversationId): Promise<string> {
 const needsAck = (input: SubmissionRecord): boolean =>
   input.status === "done" || (input.status === "unanswered" && input.reason !== "aborted");
 
-async function outstandingResult(tx: Tx, storage: Storage, id: ConversationId) {
+async function hasAttention(tx: Tx, storage: Storage, id: ConversationId) {
   const ack = await newestAck(tx, id);
   let atAck: SubmissionRecord | undefined;
   // Call after reading LiveDoc or scanning conversations on the commit line, so preceding
@@ -786,13 +800,13 @@ async function outstandingResult(tx: Tx, storage: Storage, id: ConversationId) {
   )) {
     if (input.type !== "input" || input.entry === undefined) continue;
     if (ack === undefined || input.entry > ack.id) {
-      if (needsAck(input)) return input;
+      if (needsAck(input)) return true;
     } else if (ack.data && (atAck?.entry === undefined || input.entry > atAck.entry)) {
       // The newest placed input at the marker was still pending when it was written.
       atAck = input;
     }
   }
-  if (atAck !== undefined && needsAck(atAck)) return atAck;
+  return atAck !== undefined && needsAck(atAck);
 }
 
 async function newestAck(tx: Tx, id: ConversationId) {

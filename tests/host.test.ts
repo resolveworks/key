@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -1196,7 +1196,7 @@ describe("host", () => {
     await list.close();
   });
 
-  test("acknowledgment only opts in from the exact stored cwd, not its parent", async () => {
+  test("proposals only opt in from the exact stored cwd, not its parent", async () => {
     optIn(cwd);
     cwd = join(cwd, "nested");
     mkdirSync(cwd);
@@ -1216,7 +1216,6 @@ describe("host", () => {
     await settled(host, first);
     const last = await startRun("last work");
     await settled(host, last);
-    const answer = (await host.entries(last, { order: "descending" }, 1)).items[0];
 
     const busy = unanswered();
     const otherCwd = mkdtempSync(join(tmpdir(), "key-other-"));
@@ -1232,27 +1231,24 @@ describe("host", () => {
     expect(host.summaries).toHaveLength(3);
     const responses = await Promise.all([ack(last), ack(last)]);
     expect(responses.map(({ status }) => status)).toEqual([202, 202]);
-    expect(host.summaries).toHaveLength(4);
+    await expect.poll(() => host.summaries).toHaveLength(4);
     const proposal = host.summaries[0];
     expect(proposal).toMatchObject({ cwd, role: "root", depth: 0 });
     await settled(host, proposal.id);
     const { items } = await host.entries(proposal.id, { order: "ascending" }, 10);
     const prompt = items.find(({ kind }) => kind === "pi.user")?.model?.[0];
-    expect(prompt).toMatchObject({
-      role: "user",
-      content: expect.stringContaining(`conversation #${last}, answer entry #${answer.id}`),
-    });
-    expect(prompt).toMatchObject({ content: expect.stringContaining(instructions) });
+    expect(prompt).toMatchObject({ role: "user", content: expect.stringContaining(instructions) });
+    expect(prompt?.content).not.toContain("conversation #");
     expect(prompt).toMatchObject({ content: expect.stringContaining("do not implement") });
     expect(host.summaries.find(({ id }) => id === other)?.streaming).toBe(true);
 
     faux.setResponses([turn("Another suggestion")]);
     expect((await ack(proposal.id)).status).toBe(202);
-    expect(host.summaries).toHaveLength(5);
+    await expect.poll(() => host.summaries).toHaveLength(5);
     await settled(host, host.summaries[0].id);
   });
 
-  test("work in the directory blocks a proposal; going idle does not retry the ack", async () => {
+  test("work in the directory blocks a proposal until the last run is aborted", async () => {
     optIn(cwd);
     const source = await startRun("finished");
     await settled(host, source);
@@ -1262,10 +1258,65 @@ describe("host", () => {
     await busy.reached;
     expect((await ack(source)).status).toBe(202);
     expect(host.summaries).toHaveLength(2);
+    faux.setResponses([turn("The suggestion")]);
     const stopped = await app.request(`/api/conversations/${other}/abort`, { method: "POST" });
     expect(stopped.status).toBe(202);
-    expect((await ack(source)).status).toBe(202);
-    expect(host.summaries).toHaveLength(2);
+    await expect.poll(() => host.summaries).toHaveLength(3);
+    await settled(host, host.summaries[0].id);
+  });
+
+  test("acknowledging during a reply then aborting keeps the project active until opt-out", async () => {
+    optIn(cwd);
+    const id = await startRun("finished");
+    await settled(host, id);
+    const reply = unanswered();
+    const proposal = unanswered();
+    faux.setResponses([reply.step, proposal.step, turn("Another suggestion")]);
+    await host.continue(id, "maybe not");
+    await reply.reached;
+    await host.acknowledge(id);
+    expect(host.summaries).toMatchObject([{ id, streaming: true, attention: false }]);
+    await host.interrupt(id);
+    await proposal.reached;
+    await expect.poll(() => host.summaries).toHaveLength(2);
+    await host.interrupt(host.summaries[0].id);
+    await expect.poll(() => host.summaries).toHaveLength(3);
+    const last = host.summaries[0].id;
+    await settled(host, last);
+    unlinkSync(join(cwd, ".key/propose.md"));
+    await host.acknowledge(last);
+    expect(host.summaries).toHaveLength(3);
+    expect(host.summaries.every((row) => !row.streaming && !row.attention)).toBe(true);
+  });
+
+  test("startup proposes once per idle directory, including across a second restart", async () => {
+    const storage = new ReopenableStorage();
+    const setup = hostSetup(faux, storage);
+    const first = await openHost(setup);
+    const other = mkdtempSync(join(tmpdir(), "key-other-"));
+    const waiting = mkdtempSync(join(tmpdir(), "key-waiting-"));
+    for (const directory of [cwd, cwd, other, waiting]) {
+      faux.setResponses([turn("Finished")]);
+      const { conversation } = await first.createConversation({ cwd: directory, prompt: "Work" });
+      await settled(first, conversation);
+      if (directory !== waiting) await first.acknowledge(conversation);
+    }
+    await first.close();
+    for (const directory of [cwd, other, waiting]) optIn(directory);
+    storage.reopen();
+    const second = await openHost(setup);
+    expect(second.summaries).toHaveLength(6);
+    await second.close();
+
+    storage.reopen();
+    const third = await openHost(setup);
+    expect(third.summaries).toHaveLength(6);
+    faux.setResponses([turn("First proposal"), turn("Second proposal")]);
+    third.resume();
+    const proposals = third.summaries.slice(0, 2);
+    expect(proposals.map((row) => row.cwd).sort()).toEqual([cwd, other].sort());
+    for (const { id } of proposals) await settled(third, id);
+    await third.close();
   });
 
   test("aborting a reply preserves the earlier result; only /ack clears it and starts a proposal", async () => {
@@ -1292,6 +1343,7 @@ describe("host", () => {
 
     faux.setResponses([turn("The suggestion")]);
     expect((await ack(id)).status).toBe(202);
+    await expect.poll(() => host.summaries).toHaveLength(2);
     expect(host.summaries).toMatchObject([
       { cwd, role: "root" },
       { id, attention: false },
