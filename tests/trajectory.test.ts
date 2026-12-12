@@ -2,12 +2,17 @@
 // lines back with color stripped, so a rule is pinned as text rather than as ANSI — but the diff's
 // rule is the painting itself, so that one case reads its lines whole.
 
-import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  JsonObject,
+  TextContent,
+  ThinkingContent,
+} from "@earendil-works/pi-ai";
 import type { EntryRecord, LiveState, TranscriptView } from "@earendil-works/pi-durable";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { diff } from "../src/theme.ts";
-import { transcript } from "../src/trajectory.ts";
+import { transcriptRenderer } from "../src/trajectory.ts";
 import { answer, call, entry, result, usage, user } from "./harness.ts";
 
 const WIDTH = 80;
@@ -20,11 +25,33 @@ function view(entries: readonly EntryRecord[], live?: LiveState): TranscriptView
   };
 }
 
+function generation(content: (TextContent | ThinkingContent)[]): LiveState {
+  return {
+    generation: {
+      attempt: 1,
+      message: {
+        role: "assistant",
+        content,
+        api: "openai-completions",
+        provider: "deepseek",
+        model: "deepseek-flash",
+        usage,
+        stopReason: "stop",
+        timestamp: 0,
+      },
+    },
+  };
+}
+
 /** Every line the reader sees, each with its trailing padding removed. */
-function lines(conversation: TranscriptView): string[] {
-  return transcript(conversation)
-    .flatMap((block) => block.render(WIDTH))
+function readLines(components: readonly Component[], width = WIDTH): string[] {
+  return components
+    .flatMap((block) => block.render(width))
     .map((line) => stripTerminalSequences(line).trimEnd());
+}
+
+function lines(conversation: TranscriptView): string[] {
+  return readLines(transcriptRenderer()(conversation));
 }
 
 function text(conversation: TranscriptView): string {
@@ -32,6 +59,47 @@ function text(conversation: TranscriptView): string {
 }
 
 describe("transcript", () => {
+  it("reuses settled components as live text changes, and they still wrap at a new width", () => {
+    const transcript = transcriptRenderer();
+    const settled = view([answer(1, [{ type: "text", text: "please fix the test" }])]);
+    const stream = (text: string) =>
+      transcript({ ...settled, docs: { "pi.live": generation([{ type: "text", text }]) } });
+    const first = stream("a draft");
+    const next = stream("a longer draft");
+    const prefix = transcript(settled);
+    for (const [index, component] of prefix.entries()) {
+      expect(first[index]).toBe(component);
+      expect(next[index]).toBe(component);
+    }
+    expect(readLines(first)).toEqual([" please fix the test", "", " a draft", ""]);
+    expect(readLines(next)).toEqual([" please fix the test", "", " a longer draft", ""]);
+    expect(readLines(next.slice(0, prefix.length), 12)).toEqual([" please fix", " the test", ""]);
+    expect(readLines(prefix)).toEqual([" please fix the test", ""]);
+  });
+
+  it("refreshes the call index and settled rows when backfill answers a call", () => {
+    const transcript = transcriptRenderer();
+    const running = call(1, "read", { path: "README.md" });
+    const reply = answer(3, [{ type: "text", text: "Done." }]);
+    const waiting = view([running, reply]);
+    const before = transcript({
+      ...waiting,
+      items: [
+        waiting.items[0],
+        { kind: "gap", after: running.id, upTo: reply.id },
+        waiting.items[1],
+      ],
+    });
+    const after = transcript(view([running, result(2, "read", "contents"), reply]));
+    expect(after[0]).not.toBe(before[0]);
+    const visible = (components: readonly Component[]) =>
+      readLines(components)
+        .map((row) => row.trim())
+        .filter(Boolean);
+    expect(visible(before)).toEqual(["read README.md", "── loading missed entries ──", "Done."]);
+    expect(visible(after)).toEqual(["read README.md", "contents", "Done."]);
+  });
+
   it("a user message renders as a box with its text", () => {
     const rows = lines(view([user(1, "fix the failing test")]));
     expect(rows.some((row) => row.includes("fix the failing test"))).toBe(true);
@@ -107,7 +175,7 @@ describe("transcript", () => {
   });
 
   it("an edit renders its diff, each line painted by what it does", () => {
-    const rows = transcript(
+    const rows = transcriptRenderer()(
       view([
         call(1, "edit", { path: "src/a.ts" }),
         result(2, "edit", "ok", {
@@ -133,21 +201,10 @@ describe("transcript", () => {
   });
 
   it("thinking still being written shows while the generation runs", () => {
-    const live = view([user(1, "fix it")], {
-      generation: {
-        attempt: 1,
-        message: {
-          role: "assistant",
-          content: [{ type: "thinking", thinking: "Reading the failing test first." }],
-          api: "openai-completions",
-          provider: "deepseek",
-          model: "deepseek-flash",
-          usage,
-          stopReason: "stop",
-          timestamp: 0,
-        },
-      },
-    });
+    const live = view(
+      [user(1, "fix it")],
+      generation([{ type: "thinking", thinking: "Reading the failing test first." }]),
+    );
     const rendered = text(live);
     expect(rendered).toContain("Reading the failing test first.");
     expect(rendered).not.toContain("empty transcript");

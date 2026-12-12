@@ -15,27 +15,33 @@ import { diff, markdown, style } from "./theme.ts";
 /** Collapsed tool output shows this many lines. */
 const PREVIEW_LINES = 5;
 
-/** A view as components: settled entries, then the live generation still being written. */
-export function transcript(view: TranscriptView): readonly Component[] {
-  const blocks: Component[] = [];
-  const calls = callIndex(view);
-  for (const item of view.items) {
-    if (item.kind === "entry") blocks.push(...entryBlocks(item.entry, calls));
-    else {
-      blocks.push(
-        note(item.kind === "earlier" ? "── loading earlier ──" : "── loading missed entries ──"),
-      );
+/** One watch's components. Durable keeps the items array when only the docs change. */
+export function transcriptRenderer(): (view: TranscriptView) => readonly Component[] {
+  let settled: ReturnType<typeof settle> | undefined;
+  return (view) => {
+    if (settled?.items !== view.items) settled = settle(view.items);
+    // A running call is an entry already: durable commits the tool-calling answer before its round
+    // starts. Only a generation still being written lives in the document.
+    const live = view.docs["pi.live"] as LiveState | undefined;
+    const message = live?.generation?.message;
+    if (message !== undefined) {
+      return [
+        ...settled.rows,
+        ...layout(assistantBlocks(message as AssistantMessage, settled.calls, true)),
+      ];
     }
-  }
-  const live = view.docs["pi.live"] as LiveState | undefined;
-  // A running call is an entry already: durable commits the tool-calling answer before its round
-  // starts. Only a generation still being written lives in the document.
-  if (live?.generation?.message !== undefined) {
-    blocks.push(...assistantBlocks(live.generation.message as AssistantMessage, calls, true));
-  }
-  if (blocks.length === 0) blocks.push(new Text(style.dim("empty transcript"), 1, 0));
-  // The transcript never ends flush against the prompt.
-  return [...layout(blocks), new Spacer(1)];
+    return settled.rows.length > 0 ? settled.rows : layout([note("empty transcript")]);
+  };
+}
+
+function settle(items: TranscriptView["items"]) {
+  const calls = callIndex(items);
+  const blocks = items.flatMap((item) =>
+    item.kind === "entry"
+      ? entryBlocks(item.entry, calls)
+      : [note(item.kind === "earlier" ? "── loading earlier ──" : "── loading missed entries ──")],
+  );
+  return { items, calls, rows: layout(blocks) };
 }
 
 /** A running call has the first and not the second, which is how its box knows it is still going. */
@@ -44,10 +50,10 @@ type Calls = {
   readonly answered: ReadonlySet<string>;
 };
 
-function callIndex(view: TranscriptView): Calls {
+function callIndex(items: TranscriptView["items"]): Calls {
   const args = new Map<string, unknown>();
   const answered = new Set<string>();
-  for (const message of messagesOf(view)) {
+  for (const message of messagesOf(items)) {
     if (message.role === "assistant") {
       for (const block of message.content) {
         if (block.type === "toolCall") args.set(block.id, block.arguments);
@@ -59,22 +65,17 @@ function callIndex(view: TranscriptView): Calls {
   return { arguments: args, answered };
 }
 
-function messagesOf(view: TranscriptView): readonly Message[] {
-  return view.items.flatMap((item) => {
+function messagesOf(items: TranscriptView["items"]): readonly Message[] {
+  return items.flatMap((item) => {
     if (item.kind !== "entry") return [];
     const entry = item.entry;
     return entry.kind === "pi.reset" || entry.kind === "pi.compaction" ? [] : (entry.model ?? []);
   });
 }
 
-/** Turns separate with a blank line; each component supplies its own gutter, so nothing is inset. */
+/** A blank after each block separates turns and leaves room above the prompt. */
 function layout(blocks: readonly Component[]): readonly Component[] {
-  const rows: Component[] = [];
-  blocks.forEach((block, index) => {
-    if (index > 0) rows.push(new Spacer(1));
-    rows.push(block);
-  });
-  return rows;
+  return blocks.flatMap((block) => [block, new Spacer(1)]);
 }
 
 function entryBlocks(entry: EntryRecord, calls: Calls): readonly Component[] {

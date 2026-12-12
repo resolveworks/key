@@ -64,7 +64,7 @@ import { type Command, provider } from "./prompt.ts";
 import { ScopePicker } from "./scope-picker.ts";
 import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingLevelPicker, ThinkingPicker } from "./thinking-picker.ts";
-import { transcript } from "./trajectory.ts";
+import { transcriptRenderer } from "./trajectory.ts";
 import type { TranscriptSnapshot } from "./transcript-wire.ts";
 import { forkable, forkPoint, treePicker } from "./tree.ts";
 
@@ -143,6 +143,7 @@ export async function open(
   let summaries: readonly Summary[] = [];
   let receivedSummaries = false;
   let view: TranscriptView | undefined;
+  let transcript = transcriptRenderer();
   let watchError: string | undefined;
   let stats: Stats | undefined;
   let contextTokens = 0;
@@ -273,7 +274,7 @@ export async function open(
             notice = undefined;
             render();
             const loaded = await loadMissing(history, view);
-            if (signal.aborted) return;
+            if (signal.aborted || loaded === view) return;
             view = loaded;
             render();
           })
@@ -289,6 +290,7 @@ export async function open(
     stopWatching = () => {
       stop();
       abort.abort();
+      transcript = transcriptRenderer();
     };
   };
 
