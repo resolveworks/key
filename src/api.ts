@@ -181,15 +181,23 @@ export function api(host: Host) {
           const closed = watch.closed.then(() => {
             ended = true;
           });
-          let sent: { key: string; stats: Stats; contextTokens: number } | undefined;
+          let sent: { key: string; stats: Stats; tail?: EntryId; tokens: number } | undefined;
           const send = async (view: ConversationView, ops?: readonly Op[]) => {
             const snapshot = ops === undefined || isBase(ops);
+            const previous = snapshot ? undefined : sent;
             const agent = view.docs["pi.agent"] as AgentState | undefined;
             const key = JSON.stringify([agent?.cwd, agent?.model]);
-            const cached = snapshot || sent?.key !== key ? undefined : sent.stats;
+            const cached = previous?.key === key ? previous.stats : undefined;
             const stats = cached ?? (await host.stats(view));
             if (ended) return;
-            const contextTokens = await host.contextTokens(id);
+            // Edits, compactions and resets append entries. Live progress doesn't.
+            const tail = view.entries.at(-1)?.id;
+            const contextTokens =
+              tail === undefined
+                ? 0
+                : previous?.tail === tail
+                  ? previous.tokens
+                  : await host.contextTokens(id, tail);
             if (ended) return;
             if (snapshot) {
               await stream.writeSSE({
@@ -200,7 +208,7 @@ export function api(host: Host) {
               const delta: TranscriptDelta = {
                 ops,
                 stats: cached === undefined ? stats : undefined,
-                contextTokens: contextTokens === sent?.contextTokens ? undefined : contextTokens,
+                contextTokens: contextTokens === previous?.tokens ? undefined : contextTokens,
               };
               if (
                 ops.length === 0 &&
@@ -210,7 +218,7 @@ export function api(host: Host) {
                 return;
               await stream.writeSSE({ event: "delta", data: JSON.stringify(delta) });
             }
-            sent = { key, stats, contextTokens };
+            sent = { key, stats, tail, tokens: contextTokens };
           };
           try {
             await Promise.race([send(watch.value), closed]);

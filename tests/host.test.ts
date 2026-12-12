@@ -18,6 +18,7 @@ import {
   type AgentState,
   type ConversationId,
   type ConversationView,
+  type EntryId,
   type EntryRecord,
   LiveDoc,
   type ModelRef,
@@ -1629,9 +1630,38 @@ describe("host", () => {
     }
   });
 
+  test("an edit during the opening stats read changes the delta, not the snapshot", async () => {
+    const { host: fixture, create, frames, commit } = await transcriptHost(faux);
+    try {
+      const id = await create();
+      const entry = await commit((tx) =>
+        tx.appendEntry(id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "hello", timestamp: 1 }],
+        }),
+      );
+      const gate = Promise.withResolvers<Stats>();
+      vi.spyOn(fixture, "stats").mockReturnValueOnce(gate.promise);
+      const stream = new TranscriptStream(await frames(id));
+      await commit((tx) =>
+        tx.appendEntry(id, { kind: "edit", edits: [{ target: entry.id, action: "omit" }] }),
+      );
+      gate.resolve({ contextWindow: 1024 });
+      expect(present(await stream.next()).snapshot.contextTokens).toBeGreaterThan(0);
+      expect(present(await stream.next()).snapshot.contextTokens).toBe(0);
+      await stream.close();
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("forwards watch ops as deltas but sends a fresh snapshot for a root replacement", async () => {
     const id = 7 as ConversationId;
-    const initial = { conversation: { id }, entries: [], docs: { note: { text: "a" } } };
+    const initial = {
+      conversation: { id },
+      entries: [{ id: 8 as EntryId, conversationId: id, kind: "note" }],
+      docs: { note: { text: "a" } },
+    };
     const watch = new Watch<ConversationView>(
       initial,
       () => {},
@@ -1640,7 +1670,7 @@ describe("host", () => {
       },
     );
     vi.spyOn(host, "watch").mockResolvedValue(watch);
-    vi.spyOn(host, "contextTokens").mockResolvedValue(0);
+    const tokens = vi.spyOn(host, "contextTokens").mockResolvedValue(1);
     const stats = vi.spyOn(host, "stats").mockResolvedValue({ contextWindow: 1024 });
     const stream = await transcriptFrames(app, id);
     try {
@@ -1651,6 +1681,7 @@ describe("host", () => {
       const delta = present(await stream.next());
       expect(delta.event).toBe("delta");
       expect(JSON.parse(delta.data)).toEqual({ ops });
+      expect(tokens).toHaveBeenCalledTimes(1);
 
       stats.mockResolvedValue({ contextWindow: 2048 });
       watch.advance(
@@ -1662,8 +1693,9 @@ describe("host", () => {
       expect(JSON.parse(snapshot.data)).toEqual({
         view: initial,
         stats: { contextWindow: 2048 },
-        contextTokens: 0,
+        contextTokens: 1,
       });
+      expect(tokens).toHaveBeenCalledTimes(2);
     } finally {
       await stream.close();
     }

@@ -213,10 +213,10 @@ export class Host {
     return conversation.entries(query, limit, undefined, context);
   }
 
-  /** The next request's context size, from its active messages rather than the rendered window. */
-  async contextTokens(id: number): Promise<number> {
+  /** The active context at the frame's tail, even if another entry has landed since. */
+  async contextTokens(id: number, at?: EntryId): Promise<number> {
     const conversation = await this.#conversation(id as ConversationId);
-    return activeContextTokens(await conversation.context(context));
+    return activeContextTokens(await conversation.context(context, { at }));
   }
 
   /** The available catalog and each target's effective model selection. */
