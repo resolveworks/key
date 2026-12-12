@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   type AuthType,
@@ -17,6 +18,8 @@ import {
   type AgentChange,
   AgentDoc,
   type AgentState,
+  type CommitChange,
+  type CommitObservation,
   type ConversationId,
   type ConversationRecord,
   type ConversationView,
@@ -166,6 +169,9 @@ export type Summary = {
 
 export class Host {
   #harness!: Harness;
+  #listed = new Map<ConversationId, ListedConversation>();
+  #observation!: CommitObservation;
+  #published = Promise.resolve();
   #summaries: readonly Summary[] = [];
   #server!: ServerType;
   readonly #app = api(this);
@@ -438,13 +444,15 @@ export class Host {
       context,
     );
 
-    // The task graph is the host's change feed: every run, tool call, and owned conversation
-    // advances it, so the list is recomputed whenever any of them moves.
-    const watch = await this.#harness.watchTaskGraph(context);
-    watch.start(async (call) => {
-      if (call.kind === "value") await this.#publish();
-    });
     await this.#publish();
+    // Durable forbids Session calls inside the observer. Queue reads in order so a quick
+    // start/stop compares against the row the start actually published.
+    this.#observation = this.#harness.observeCommits({
+      advance: ({ changes }) => {
+        this.#published = this.#published.then(() => this.#refresh(changes));
+      },
+      end: () => {},
+    });
   }
 
   /** One conversation, or the loud failure of an id that names none. */
@@ -542,7 +550,7 @@ export class Host {
             context,
           )
         : await conversation.fork(at, { ownership }, context);
-    await this.#publish();
+    await this.#publish([fork.id]);
     return fork.id;
   }
 
@@ -588,18 +596,20 @@ export class Host {
 
   async acknowledge(conversationId: number): Promise<void> {
     const id = conversationId as ConversationId;
-    await this.#harness.commit(async (tx) => {
+    const proposal = await this.#harness.commit(async (tx) => {
       const source = await tx.conversation(id);
       if (source === undefined) throw new Error(`no conversation #${id}`);
       const { run } = await tx.doc(LiveDoc, id);
       // Check peers before the ack write; the source's outstanding result is the one we're clearing.
-      if (source.owner === undefined && run === undefined) await this.#propose(tx, id);
+      const proposed =
+        source.owner === undefined && run === undefined ? await this.#propose(tx, id) : undefined;
       await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
+      return proposed;
     }, context);
-    await this.#publish();
+    await this.#publish(proposal === undefined ? [id] : [id, proposal]);
   }
 
-  async #propose(tx: Tx, source: ConversationId): Promise<void> {
+  async #propose(tx: Tx, source: ConversationId): Promise<ConversationId | undefined> {
     const { cwd } = await tx.doc(AgentDoc, source);
     if (cwd === undefined) return;
     const result = await outstandingResult(tx, this.#options.storage, source);
@@ -641,50 +651,65 @@ export class Host {
       ownership: { kind: "conversation" },
       conversationId: root.conversation,
     });
+    return root.conversation;
   }
 
-  /** Recompute the transcript list, then push it to every attached client. */
-  async #publish(): Promise<void> {
-    const summaries = await this.#harness.commit(async (tx) => {
-      // Roots are ownerless; a child lists only when its owner is a delegation.
-      // Other task-owned conversations stay durable but never list.
-      const listed: (ContextConversation & { readonly role: Role; readonly title?: string })[] = [];
-      for await (const { id, owner } of scan((cursor) =>
-        tx.scanConversations({}, SCAN_PAGE_SIZE, cursor),
-      )) {
-        if (owner === undefined) {
-          listed.push({ id, owner, role: "root" });
-          continue;
+  /** A tool's progress is not a list change. Roots appear with their first input; forks and
+   * acknowledgments publish explicitly because neither needs to start a run. */
+  async #refresh(changes: readonly CommitChange[]): Promise<void> {
+    const ids = new Set<ConversationId>();
+    for (const change of changes) {
+      if (change.type === "conversation" && change.value.owner !== undefined) {
+        ids.add(change.value.id);
+      } else if (change.type === "submission" && change.value.type === "input") {
+        const { conversationId, entry } = change.value;
+        if (entry === undefined) continue;
+        if (needsAck(change.value) || !this.#listed.get(conversationId)?.title)
+          ids.add(conversationId);
+      } else if (change.type === "document" && change.kind === "change") {
+        const { conversationId, record, value } = change;
+        if (conversationId === undefined) continue;
+        const row = this.#listed.get(conversationId);
+        if (record.kind === LiveDoc.definition.kind) {
+          const streaming = value.run !== undefined;
+          if (streaming !== (row?.streaming ?? false)) ids.add(conversationId);
         }
-        const delegation = await delegationOf(tx, owner.taskId);
-        if (delegation === undefined) continue;
-        listed.push({
-          id,
-          owner,
-          role: delegation.kind,
-          title: delegation.description,
-        });
+        if (record.kind === AgentDoc.definition.kind && row && row.cwd !== value.cwd)
+          ids.add(conversationId);
       }
-      // Read root opening prompts and per-conversation documents in the same commit, so the list
-      // is one consistent picture. Drafts live only inside the commit.
-      const detail: ListedConversation[] = [];
-      for (const { id, owner, role, title } of listed) {
+    }
+    if (ids.size > 0) await this.#publish(ids);
+  }
+
+  /** Only startup reads the whole store. Keep the owner edges for ordering, not on the wire. */
+  async #publish(ids?: Iterable<ConversationId>): Promise<void> {
+    const updates = await this.#harness.commit(async (tx) => {
+      const rows: ListedConversation[] = [];
+      for await (const { id, owner } of conversations(tx, ids)) {
+        const delegation = owner && (await delegationOf(tx, owner.taskId));
+        if (owner && !delegation) continue;
         const live = await tx.doc(LiveDoc, id);
-        detail.push({
+        rows.push({
           id,
           owner,
-          role,
-          title: title ?? (await opening(tx, id)),
+          role: delegation?.kind ?? "root",
+          title: delegation?.description ?? (await opening(tx, id)),
           cwd: (await tx.doc(AgentDoc, id)).cwd,
           streaming: live.run !== undefined,
           attention:
-            role === "root" &&
-            (await outstandingResult(tx, this.#options.storage, id)) !== undefined,
+            !owner && (await outstandingResult(tx, this.#options.storage, id)) !== undefined,
         });
       }
-      return forest(detail);
+      return rows;
     }, context);
-    this.#summaries = summaries;
+    let changed = false;
+    for (const row of updates) {
+      if (isDeepStrictEqual(this.#listed.get(row.id), row)) continue;
+      this.#listed.set(row.id, row);
+      changed = true;
+    }
+    if (!changed) return;
+    this.#summaries = forest(this.#listed.values());
     for (const listener of this.#listeners) listener(this.#summaries);
   }
 
@@ -700,17 +725,27 @@ export class Host {
   async close(): Promise<void> {
     this.#login?.abort();
     const closed = this.#server?.close() ?? Promise.resolve();
+    this.#observation.detach();
+    await this.#published;
     await this.#harness.close(context);
     await closed;
     rmSync(this.#tmp, { recursive: true, force: true });
   }
 }
 
-/** A conversation the list shows, with the task edge that names and places it. */
-type ContextConversation = Pick<ConversationRecord, "id" | "owner">;
+type ListedConversation = Pick<ConversationRecord, "id" | "owner"> & Omit<Summary, "depth">;
 
-/** The same conversation with what its run, its opening prompt, and its documents say. */
-type ListedConversation = ContextConversation & Omit<Summary, "depth">;
+async function* conversations(tx: Tx, ids?: Iterable<ConversationId>) {
+  if (ids === undefined) {
+    yield* scan((cursor) => tx.scanConversations({}, SCAN_PAGE_SIZE, cursor));
+    return;
+  }
+  for (const id of ids) {
+    const conversation = await tx.conversation(id);
+    if (conversation === undefined) throw new Error(`no conversation #${id}`);
+    yield conversation;
+  }
+}
 
 async function* scan<T>(page: (cursor?: Cursor) => Promise<Page<T, Cursor>>): AsyncGenerator<T> {
   let cursor: Cursor | undefined;
@@ -724,7 +759,7 @@ async function* scan<T>(page: (cursor?: Cursor) => Promise<Page<T, Cursor>>): As
 /** A root's opening prompt line: the question it was started with. */
 async function opening(tx: Tx, id: ConversationId): Promise<string> {
   for await (const entry of scan((cursor) =>
-    tx.scanEntries({ conversationId: id, order: "ascending" }, SCAN_PAGE_SIZE, cursor),
+    tx.scanEntries({ conversationId: id, order: "ascending" }, 1, cursor),
   )) {
     if (AckEntry.is(entry)) continue;
     const message = entry.model?.[0];
@@ -772,19 +807,18 @@ async function newestAck(tx: Tx, id: ConversationId) {
 /** The listed conversations in display order: one contiguous block per root — the tree rooted at an
  * ownerless conversation — the newest root first, so a root keeps its place as its children arrive,
  * and within a block a conversation ahead of its children, siblings ascending by id. */
-function forest(conversations: readonly ListedConversation[]): readonly Summary[] {
+function forest(conversations: Iterable<ListedConversation>): readonly Summary[] {
+  const children = Map.groupBy(conversations, ({ owner }) => owner?.conversationId);
   const block = (
     { owner: _, ...summary }: ListedConversation,
     depth: number,
   ): readonly Summary[] => [
     { ...summary, depth },
-    ...conversations
-      .filter(({ owner }) => owner?.conversationId === summary.id)
+    ...(children.get(summary.id) ?? [])
       .sort((left, right) => left.id - right.id)
       .flatMap((child) => block(child, depth + 1)),
   ];
-  return conversations
-    .filter(({ owner }) => owner === undefined)
+  return (children.get(undefined) ?? [])
     .sort((left, right) => right.id - left.id)
     .flatMap((root) => block(root, 0));
 }

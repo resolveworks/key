@@ -21,6 +21,7 @@ import {
   type EntryRecord,
   LiveDoc,
   type ModelRef,
+  type Storage,
 } from "@earendil-works/pi-durable";
 import { compile } from "@earendil-works/pi-schema";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -72,6 +73,7 @@ const plain: ModelRef = { provider: "deepseek", modelId: "deepseek-plain" };
 
 describe("host", () => {
   let host: Host;
+  let storage: Storage;
   let cwd: string;
   let models: MutableModels;
   let faux: ReturnType<typeof fauxProvider>;
@@ -89,6 +91,7 @@ describe("host", () => {
       ],
     });
     const setup = hostSetup(faux);
+    storage = setup.storage;
     models = setup.models;
     host = await openHost(setup);
     host.resume();
@@ -912,6 +915,29 @@ describe("host", () => {
       },
     ]);
     await second.close();
+  });
+
+  test("publishing a run leaves idle history alone and sends only changed lists", async () => {
+    const idle = await startRun("previous work");
+    await settled(host, idle);
+    const entries = vi.spyOn(storage, "scanEntries");
+    const submissions = vi.spyOn(storage, "scanSubmissions");
+    const frames: (readonly Summary[])[] = [];
+    const stop = host.onSummaries((frame) => frames.push(frame));
+
+    const active = await startRun("new work");
+    await settled(host, active);
+    await host.acknowledge(active);
+    await host.acknowledge(active);
+    stop();
+
+    expect(entries.mock.calls.some(([query]) => query.conversationId === idle)).toBe(false);
+    expect(submissions.mock.calls.some(([query]) => query.conversationId === idle)).toBe(false);
+    expect(frames.at(-1)).toMatchObject([
+      { id: active, attention: false },
+      { id: idle, attention: true },
+    ]);
+    for (let i = 1; i < frames.length; i++) expect(frames[i]).not.toEqual(frames[i - 1]);
   });
 
   test("a transcript list streams a snapshot and later changes", async () => {
