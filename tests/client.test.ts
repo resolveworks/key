@@ -762,7 +762,7 @@ test("a result stays in the ring until /ack, which posts no body and keeps it op
     expect(screen()).toMatch(/^\/key\/repo +1 in ring$/m);
     await press(terminal, "\x19");
     await until(() => screen().includes("empty transcript"), "the settled conversation");
-    expect(screen()).toMatch(/^\/key\/repo +1 in ring$/m);
+    expect(screen()).toMatch(/^\/key\/repo +in ring — 1 total$/m);
     await press(terminal, "\x0f");
     expect(screen()).toContain("empty transcript");
     expect(fixture.requestsTo("POST", path)).toEqual([]);
@@ -777,10 +777,20 @@ test("a result stays in the ring until /ack, which posts no body and keeps it op
     expect(screen()).toBe(before);
 
     fixture.summaryStates.delete(1);
-    await until(() => screen().includes("0 in ring"), "the host's acknowledged summary");
+    await until(
+      () => /^\/key\/repo +0 in ring$/m.test(screen()),
+      "the host's acknowledged summary",
+    );
     expect(screen()).toContain("empty transcript");
     await press(terminal, "\x19");
     expect(screen()).toContain("empty transcript");
+
+    fixture.conversations.set(2, { ...fixture.conversation(), id: 2 });
+    fixture.summaryStates.set(2, { streaming: false, attention: true });
+    await until(
+      () => /^\/key\/repo +1 in ring$/m.test(screen()),
+      "only the other conversation in the ring",
+    );
 
     await press(terminal, "/new");
     await press(terminal, "\r");

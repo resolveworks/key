@@ -101,7 +101,7 @@ type Shown = {
  * with none, nothing is drawn — `watch` the open transcript, and `render` draws the one state.
  */
 export class Footer implements Component {
-  ringCount?: number;
+  ring?: { readonly count: number; readonly containsCurrent: boolean };
   #shown: Shown | undefined;
 
   /** Nothing is cached: the stats are derived from the view the client hands in every frame. */
@@ -127,12 +127,18 @@ export class Footer implements Component {
     const { open } = shown;
     const branch = open?.stats.branch;
     const place = `${shortenHome(shown.cwd)}${branch === undefined ? "" : ` (${branch})`}`;
-    const ring =
-      this.ringCount === undefined ? "" : truncateToWidth(`${this.ringCount} in ring`, width);
-    const ringWidth = visibleWidth(ring);
-    const path = truncateToWidth(place, width - ringWidth - (ring ? 2 : 0));
-    const space = ring ? width - visibleWidth(path) - ringWidth : 0;
-    const lines = [style.dim(`${path}${" ".repeat(space)}${ring}`)];
+    const ring = this.ring;
+    const status =
+      ring === undefined
+        ? ""
+        : truncateToWidth(
+            ring.containsCurrent ? `in ring — ${ring.count} total` : `${ring.count} in ring`,
+            width,
+          );
+    const statusWidth = visibleWidth(status);
+    const path = truncateToWidth(place, width - statusWidth - (status ? 2 : 0));
+    const space = status ? width - visibleWidth(path) - statusWidth : 0;
+    const lines = [style.dim(`${path}${" ".repeat(space)}${status}`)];
     const left = open === undefined ? "" : this.#spent(open);
     if (left === "" && shown.agent === undefined) return lines;
     const leftWidth = visibleWidth(left);

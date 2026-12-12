@@ -112,7 +112,7 @@ describe("footer", () => {
 
   test("two dim lines: the place and ring, then the spend and model", () => {
     const footer = new Footer();
-    footer.ringCount = 12;
+    footer.ring = { count: 12, containsCurrent: false };
     const entries = [asked("fix the footer"), answered(1200, 8600)];
     footer.watch(
       view(entries, "/key/repo"),
@@ -132,7 +132,7 @@ describe("footer", () => {
 
   test("the place gives up space to the ring count on a narrow terminal", () => {
     const footer = new Footer();
-    footer.ringCount = 0;
+    footer.ring = { count: 0, containsCurrent: false };
     footer.show("/key/repo/long/path");
     expect(footer.render(18).map(stripTerminalSequences)).toEqual(["/key...  0 in ring"]);
   });
@@ -167,7 +167,7 @@ describe("footer", () => {
 
   test("the selector owns the whole screen: showing no place, the footer draws nothing", () => {
     const footer = new Footer();
-    footer.ringCount = 1;
+    footer.ring = { count: 1, containsCurrent: false };
     footer.show("/key/repo");
     footer.show(undefined);
     expect(footer.render(80)).toEqual([]);

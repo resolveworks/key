@@ -295,7 +295,11 @@ export async function open(
   /** View = f(state). */
   const render = (): void => {
     syncWatch();
-    footer.ringCount = receivedSummaries ? attentionRing(summaries).length : undefined;
+    const ring = attentionRing(summaries);
+    const current = openConversation();
+    footer.ring = receivedSummaries
+      ? { count: ring.length, containsCurrent: ring.some((id) => id === current) }
+      : undefined;
     if (mode.kind === "list") {
       const page = mode;
       hidePrompt();
