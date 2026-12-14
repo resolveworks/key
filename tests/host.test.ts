@@ -101,6 +101,7 @@ describe("host", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await host.close();
   });
 
@@ -310,6 +311,24 @@ describe("host", () => {
     expect((await getModels()).selections.subagent).toEqual({
       scope: [chat, flash],
       default: chat,
+    });
+  });
+
+  test("Key-wide instructions precede project instructions and reach workers", async () => {
+    vi.stubEnv("XDG_CONFIG_HOME", cwd);
+    mkdirSync(join(cwd, "key"));
+    writeFileSync(join(cwd, "key/AGENTS.md"), "Shared context");
+    writeFileSync(join(cwd, "AGENTS.md"), "Local context");
+    const answer = route(turn("summed"), { "task for a": turn("a answers") });
+    faux.setResponses([turn("I delegated a.", ["a"]), answer, answer]);
+
+    const root = await answered(await runId("kick off"), "summed");
+    const worker = await answered(idOf(host.summaries, "a"), "a answers");
+    expect(root.find((entry) => entry.kind === "pi.system")?.model?.[0]).toMatchObject({
+      sections: { project_context: expect.stringMatching(/Shared context.*Local context/s) },
+    });
+    expect(worker.find((entry) => entry.kind === "pi.system")?.model?.[0]).toMatchObject({
+      sections: { project_context: expect.stringContaining("Shared context") },
     });
   });
 

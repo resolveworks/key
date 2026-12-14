@@ -55,6 +55,11 @@ or a model that is no longer active. The change applies from the next model
 request. Switching models uses the conversation role’s thinking default for
 the new model.
 
+Key reads `$XDG_CONFIG_HOME/key/AGENTS.md` (normally `~/.config/key/AGENTS.md`)
+for every agent, including subagents. Project instructions follow, from the
+filesystem root down to the working directory. Edits take effect on the next
+model request.
+
 Each conversation runs in a bubblewrap sandbox. The host configuration controls
 which extra paths are mounted for agents to use. On Linux, Key hides the host's
 `/etc/ssh/ssh_config.d` inside the sandbox: OpenSSH rejects root-owned drop-ins
