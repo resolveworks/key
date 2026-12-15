@@ -1,6 +1,6 @@
 {
   "name": "@resolveworks/key",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A durable host and terminal client for coding conversations with subagents",
   "license": "AGPL-3.0-only",
   "type": "module",
