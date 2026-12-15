@@ -574,10 +574,19 @@ export class Host {
     };
   }
 
-  /** Message a conversation directly, steering its current run when it is busy. */
+  /** Admit the reply and acknowledge the old result together so proposals never see an idle gap. */
   async continue(conversationId: number, prompt: string): Promise<void> {
-    const conversation = await this.#conversation(conversationId as ConversationId);
-    await conversation.submit({ type: "input", content: prompt, whenBusy: "steer" }, context);
+    const id = conversationId as ConversationId;
+    const conversation = await this.#conversation(id);
+    await this.#harness.commit(async (tx) => {
+      const { run } = await tx.doc(LiveDoc, id);
+      const acknowledge =
+        run === undefined &&
+        (await tx.conversation(id))?.owner === undefined &&
+        (await hasAttention(tx, this.#options.storage, id));
+      await conversation.admit(tx, { type: "input", content: prompt, whenBusy: "steer" });
+      if (acknowledge) await appendAck(tx, id);
+    }, context);
   }
 
   /** Take queued messages back without interrupting the run. */
@@ -604,8 +613,7 @@ export class Host {
     const id = conversationId as ConversationId;
     await this.#harness.commit(async (tx) => {
       if (!(await tx.conversation(id))) throw new Error(`no conversation #${id}`);
-      const { run } = await tx.doc(LiveDoc, id);
-      await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
+      await appendAck(tx, id);
     }, context);
     await this.#published;
   }
@@ -780,6 +788,11 @@ async function opening(tx: Tx, id: ConversationId): Promise<string> {
     return message?.role === "user" ? contentText(message.content).split("\n", 1)[0].trim() : "";
   }
   return "";
+}
+
+async function appendAck(tx: Tx, id: ConversationId) {
+  const { run } = await tx.doc(LiveDoc, id);
+  await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
 }
 
 const needsAck = (input: SubmissionRecord): boolean =>

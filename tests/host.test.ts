@@ -1284,7 +1284,7 @@ describe("host", () => {
     await settled(host, host.summaries[0].id);
   });
 
-  test("acknowledging during a reply then aborting keeps the project active until opt-out", async () => {
+  test("aborting a reply keeps the old result acknowledged and resumes proposals", async () => {
     optIn(cwd);
     const id = await startRun("finished");
     await settled(host, id);
@@ -1293,11 +1293,14 @@ describe("host", () => {
     faux.setResponses([reply.step, proposal.step, turn("Another suggestion")]);
     await host.continue(id, "maybe not");
     await reply.reached;
-    await host.acknowledge(id);
-    expect(host.summaries).toMatchObject([{ id, streaming: true, attention: false }]);
     await host.interrupt(id);
     await proposal.reached;
-    await expect.poll(() => host.summaries).toHaveLength(2);
+    await expect
+      .poll(() => host.summaries)
+      .toMatchObject([
+        { cwd, role: "root" },
+        { id, streaming: false, attention: false },
+      ]);
     await host.interrupt(host.summaries[0].id);
     await expect.poll(() => host.summaries).toHaveLength(3);
     const last = host.summaries[0].id;
@@ -1338,46 +1341,35 @@ describe("host", () => {
     await third.close();
   });
 
-  test("aborting a reply preserves the earlier result; only /ack clears it and starts a proposal", async () => {
+  test("replying to the last result clears attention without starting a proposal", async () => {
     optIn(cwd);
-    const id = await startRun("say hello");
-    await settled(host, id);
-    const next = unanswered();
-    faux.setResponses([next.step]);
-    const list = await openList();
-    expect((await reply(id, "again")).status).toBe(202);
-    await next.reached;
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && item.streaming && item.attention),
-    );
-    const response = await app.request(`/api/conversations/${id}/abort`, { method: "POST" });
-    expect(response.status).toBe(202);
-    const stopped = await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming),
-    );
-    await list.close();
-    expect(stopped).toMatchObject([{ id, attention: true }]);
-    const { items } = await host.entries(id, { order: "descending" }, 10);
-    expect(items.map(({ kind }) => kind)).not.toContain("key.ack");
-
-    faux.setResponses([turn("The suggestion")]);
-    expect((await ack(id)).status).toBe(202);
-    await expect.poll(() => host.summaries).toHaveLength(2);
-    expect(host.summaries).toMatchObject([
-      { cwd, role: "root" },
-      { id, attention: false },
-    ]);
-    await settled(host, host.summaries[0].id);
-  });
-
-  test("acknowledging during a run clears the old result, not the result that lands later", async () => {
     const id = await startRun("say hello");
     await settled(host, id);
     const answer = held("hello again");
     faux.setResponses([answer.step]);
-    const list = await openList();
-    expect((await reply(id, "again")).status).toBe(202);
+    const frames: (readonly Summary[])[] = [];
+    const stop = host.onSummaries((frame) => frames.push(frame));
+    try {
+      expect((await reply(id, "again")).status).toBe(202);
+      await answer.asked;
+      await expect.poll(() => frames).toHaveLength(1);
+    } finally {
+      answer.release();
+    }
+    await settled(host, id);
+    stop();
+    expect(frames).toMatchObject([
+      [{ id, streaming: true, attention: false }],
+      [{ id, streaming: false, attention: true }],
+    ]);
+  });
+
+  test("acknowledging during a run does not clear the result that lands later", async () => {
+    const answer = held("hello");
+    faux.setResponses([answer.step]);
+    const id = await runId("say hello");
     await answer.asked;
+    const list = await openList();
     expect((await ack(id)).status).toBe(202);
     await list.until((frame: readonly Summary[]) =>
       frame.some((item) => item.id === id && item.streaming && !item.attention),
@@ -1494,6 +1486,7 @@ describe("host", () => {
       });
       expect(response.status).toBe(202);
       const queued = await transcript.until(({ view }) => !!view.docs["pi.inbox"]?.items.length);
+      expect(queued.view.entries.some((entry) => entry.kind === "key.ack")).toBe(false);
       expect(queued.view.docs["pi.inbox"]?.items).toMatchObject([
         { mode: "steer", content: prompt },
       ]);

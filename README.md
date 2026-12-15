@@ -30,11 +30,12 @@ model request without changing any host defaults.
 
 The conversation summary stream (`GET /api/conversations`) reports `streaming`
 for running work and `attention` for top-level results awaiting acknowledgment.
-A bodyless `POST /api/conversations/:id/ack` acknowledges results through that
-point. `POST /api/conversations/:id/abort` only stops the current run. An aborted
-run does not create attention, and any earlier result still awaits explicit
-acknowledgment. Answers and unexpected failures in top-level runs require
-acknowledgment. Opening or replying to a conversation does not acknowledge it.
+Answers and unexpected failures need attention. Opening a conversation does
+not acknowledge its result. Replying with `POST /api/conversations/:id/messages`
+acknowledges the previous result and starts the next run in one atomic commit.
+A bodyless `POST /api/conversations/:id/ack` acknowledges results without starting
+a run. `POST /api/conversations/:id/abort` stops the current run without creating
+attention or undoing an acknowledgment.
 
 Put instructions in `.key/propose.md` in a conversation's exact working
 directory to keep that project active. Whenever there is neither work in
@@ -104,9 +105,9 @@ awaiting acknowledgment, in list order. Running work alone doesn't put a
 conversation in the ring. A running conversation shows `●`; a finished result
 waiting for acknowledgment shows `!` in the list. The open transcript's footer
 reads `in ring — 5 total` if this conversation is one of the five, or `5 in ring`
-if it isn't. Press Esc at an empty prompt to stop a running conversation without
-clearing `!`. Use `/ack` in an open conversation to acknowledge the result without
-leaving the transcript.
+if it isn't. Reply to take the conversation out of the ring until the next result,
+or use `/ack` to dismiss the result without replying. Press Esc at an empty prompt
+to stop a running conversation.
 
 Use `/new` from a transcript to return to the composer. The client keeps its
 unsent draft in memory while you switch views, but not across restarts.

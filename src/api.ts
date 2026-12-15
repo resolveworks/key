@@ -100,7 +100,7 @@ const index = `key host
   GET  /api/conversations/:id          one transcript window, then Chord deltas (SSE)
   GET  /api/conversations/:id/entries  page entries behind or between the windows
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
-  POST /api/conversations/:id/messages  {prompt}: message a conversation
+  POST /api/conversations/:id/messages  {prompt}: reply and acknowledge the previous result, or steer a running conversation
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/ack       acknowledge results through this point
   POST /api/conversations/:id/abort     interrupt current work without acknowledging results
