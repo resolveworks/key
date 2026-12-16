@@ -16,26 +16,20 @@ to this guide, not in the current project:
 - `pi-durable.d.ts`: `ConversationRecord` and `EntryRecord`.
 - `pi-ai.d.ts`: `Message` and its content blocks.
 
-These queries read stored history, not the exact context sent to the model. Select the fields you
-need; a whole record can include large prompts or tool outputs.
+Stored history is not the exact context sent to the model. Read the conversation, not the
+execution trace. Select only user and assistant text. Skip thinking, tool calls, tool results,
+system prompts and compaction summaries. Retrieve specific tool calls or results only when you
+need evidence the conversation itself doesn't contain.
 
-## Find this conversation's owner or fork source
+## Find this conversation's owner
 
 Replace `42` with the conversation ID in your `<recall>` prompt section:
 
-```bash
-sqlite3 -readonly "$DB" -cmd '.param set :id 42' <<'SQL'
-select owner_conversation_id,
-       record ->> '$.parent.conversationId' as fork_source_id,
-       record ->> '$.parent.at' as fork_entry_id
-  from conversations where id = :id;
-SQL
+```sql
+select owner_conversation_id from conversations where id = 42;
 ```
 
-The owner is the conversation that delegated the task, not a source of inherited history. A fork
-source is where the inherited transcript came from, through the fork entry (inclusive). Repeat the
-lookup with either ID to follow that link. A new conversation started from scratch or a fork made
-without history has no link to a previous conversation.
+The owner delegated the task. Top-level conversations have no owner.
 
 ## Find an earlier decision
 
@@ -65,50 +59,24 @@ select conversation_id, id, substr(text, max(1, at - 60), 200) as excerpt
 SQL
 ```
 
-Read the assistant replies around the hit in that conversation, ordered by entry ID. Read a
-specific hit by entry ID:
+If the search misses, try another phrase or broaden it to assistant text or delegates. A delegate's
+report is assistant text in its own conversation.
 
-```bash
-sqlite3 -readonly "$DB" 'select record from entries where id = 123' |
-  jq '.model[]? | {role, content}'
-```
+## Read a conversation
 
-If the narrow search misses, try another phrase or broaden it to assistant text, delegates, or
-tool output as needed. Say what you found and what remains unknown; Git can show what changed
-without showing why.
-
-## List prior conversations and delegates
-
-For recent top-level conversations, newest created first (replace `42` with the current top-level ID):
+Start at a matching entry. Replace `42` with the conversation ID and `123` with the entry ID:
 
 ```sql
-select id from conversations
- where owner_conversation_id is null and id <> 42 order by id desc limit 25;
+select e.id, m.value ->> 'role' as role,
+       case when b.type = 'text' then b.value
+            when b.value ->> 'type' = 'text' then b.value ->> 'text' end as text
+  from entries e
+  join json_each(e.record, '$.model') m
+  join json_each(m.value, '$.content') b
+ where e.conversation_id = 42 and e.id >= 123
+   and e.record ->> 'kind' in ('pi.user', 'pi.assistant')
+   and text is not null
+ order by e.id limit 5;
 ```
 
-For delegates of conversation `42`:
-
-```sql
-select id from conversations where owner_conversation_id = 42 order by id;
-```
-
-## Read a fork's transcript
-
-Replace `42` with the fork's conversation ID to list its stored entries from oldest to newest,
-including inherited history:
-
-```bash
-sqlite3 -readonly "$DB" -cmd '.param set :id 42' <<'SQL'
-with recursive chain(conversation, upper) as (
-  select :id, 9223372036854775807
-  union all
-  select c.record ->> '$.parent.conversationId',
-         min(chain.upper, c.record ->> '$.parent.at')
-    from chain join conversations c on c.id = chain.conversation
-   where c.record -> '$.parent' is not null
-)
-select e.id, e.conversation_id, e.record ->> 'kind' as kind
-  from chain join entries e on e.conversation_id = chain.conversation and e.id <= chain.upper
- order by e.id;
-SQL
-```
+For a single entry, use `e.id = 123` instead of `e.id >= 123`.

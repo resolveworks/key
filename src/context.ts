@@ -20,5 +20,5 @@ export const CONTEXT_MOUNTS = [
   ],
 ] as const;
 
-export const RECALL = `Read ${recall} to trace conversation ancestry or recall what was discussed, decided, or tried.`;
+export const RECALL = `Read ${recall} to recall what was discussed, decided, or tried.`;
 export const HOST = `Read ${host} when you need to interact with the running Key host on the user's behalf.`;
