@@ -15,7 +15,6 @@ import {
 } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
-  type AgentChange,
   AgentDoc,
   type AgentState,
   type CommitChange,
@@ -537,43 +536,6 @@ export class Host {
     return root;
   }
 
-  /** Fork a conversation at an entry: an independent root that inherits the history up to and
-   * including that entry, with the agent as it stood there. Without an entry the fork starts empty,
-   * carrying the agent as it stands now. The source keeps running as it was. */
-  async fork(conversationId: number, at?: EntryId): Promise<number> {
-    const id = conversationId as ConversationId;
-    const conversation = await this.#conversation(id);
-    const ownership = { kind: "ownerless" } as const;
-    const fork =
-      at === undefined
-        ? await this.#harness.createConversation(
-            {
-              ownership,
-              init: async (tx, created) => {
-                await configure(tx, created, await this.#agentOf(tx, id));
-              },
-            },
-            context,
-          )
-        : await conversation.fork(at, { ownership }, context);
-    await this.#publish([fork.id]);
-    return fork.id;
-  }
-
-  /** A conversation's stored agent as a creating conversation takes it: the choices whose
-   * create-option shape matches the document's — extensions and tools are stored by name, created
-   * by object — so an empty fork keeps its source's model, directory, thinking, and instructions. */
-  async #agentOf(tx: Tx, id: ConversationId): Promise<AgentChange> {
-    const { model, thinkingLevel, instructions, cwd, maxTurns } = await tx.doc(AgentDoc, id);
-    return {
-      model: model === undefined ? undefined : { ...model },
-      thinkingLevel,
-      instructions,
-      cwd,
-      maxTurns,
-    };
-  }
-
   /** Admit the reply and acknowledge the old result together so proposals never see an idle gap. */
   async continue(conversationId: number, prompt: string): Promise<void> {
     const id = conversationId as ConversationId;
@@ -671,7 +633,7 @@ export class Host {
     }, context);
   }
 
-  /** Roots appear with their first input; forks publish explicitly. */
+  /** Roots appear with their first input. */
   async #refresh(changes: readonly CommitChange[]): Promise<void> {
     const ids = new Set<ConversationId>();
     const settled = new Set<ConversationId>();

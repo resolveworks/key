@@ -22,14 +22,11 @@ type FilterListOptions<T> = {
   search: (item: T) => string;
   empty: (query: string) => string;
   placeholder: string;
-  maxVisible?: number;
   onSelect: (item: T) => void;
   onCancel: () => void;
 };
 
 export class FilterList<T> extends Container implements Focusable {
-  readonly capturesViewportInput = true;
-
   #tui: TUI;
   #options: FilterListOptions<T>;
   #items: readonly T[] = [];
@@ -106,7 +103,7 @@ export class FilterList<T> extends Container implements Focusable {
         value: this.#options.keyOf(item),
         ...this.#options.item(item),
       })),
-      this.#options.maxVisible ?? MAX_VISIBLE,
+      MAX_VISIBLE,
       selectTheme,
       LAYOUT,
     );

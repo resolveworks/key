@@ -227,7 +227,7 @@ function nonblankString(value: unknown): string | undefined {
 }
 
 /** The argument a call is best identified by: a shell command, a path, a pattern, else its first string. */
-export function firstString(args: Record<string, unknown>): string | undefined {
+function firstString(args: Record<string, unknown>): string | undefined {
   for (const key of ["command", "path", "pattern"]) {
     const value = args[key];
     if (typeof value === "string" && value !== "") return value;

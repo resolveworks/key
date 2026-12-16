@@ -44,7 +44,6 @@ import { EventSource } from "undici";
 import type { api } from "./api.ts";
 import { TranscriptReplica } from "./client-transcript.ts";
 import { isHomePath } from "./cwd.ts";
-import type { FilterList } from "./filter-list.ts";
 import { Footer, type Stats, shortenHome } from "./footer.ts";
 import type { Summary } from "./host.ts";
 import type { LoginEvent, ProviderInfo } from "./login.ts";
@@ -66,7 +65,6 @@ import { LAYOUT, selectTheme, style } from "./theme.ts";
 import { ThinkingLevelPicker, ThinkingPicker } from "./thinking-picker.ts";
 import { transcriptRenderer } from "./trajectory.ts";
 import type { TranscriptSnapshot } from "./transcript-wire.ts";
-import { forkable, forkPoint, treePicker } from "./tree.ts";
 
 const RECONNECT_MS = 250;
 /** Where a client restart picks up: the transcript that was open, if any. */
@@ -110,13 +108,7 @@ type Mode =
   | { readonly kind: "overlay"; readonly back: View; readonly picker: Overlay };
 
 type Overlay =
-  | ModelPicker
-  | ScopePicker
-  | ThinkingLevelPicker
-  | ThinkingPicker
-  | LoginPicker
-  | LoginView
-  | FilterList<EntryRecord>;
+  ModelPicker | ScopePicker | ThinkingLevelPicker | ThinkingPicker | LoginPicker | LoginView;
 
 /** A view's key in the draft store. */
 type Name = "new" | number;
@@ -573,44 +565,6 @@ export async function open(
     });
   };
 
-  /** Fork from an entry in the open transcript. The picker owns the source's entries while it
-   * is open; escape returns to the source, enter opens the independent fork. */
-  const showTree = (back: View): void => {
-    if (back.kind !== "transcript" || view === undefined) {
-      notice = "open a transcript and wait for it to load before using /tree";
-      render();
-      return;
-    }
-    const entries = view.items.flatMap((item) => (item.kind === "entry" ? [item.entry] : []));
-    if (entries.length === 0) {
-      notice = "this transcript has no entries to fork from";
-      render();
-      return;
-    }
-    const source = back.id;
-    const newest = forkable(entries).at(-1)?.id;
-    const picker = treePicker(
-      tui,
-      entries,
-      (entry) => {
-        const point = forkPoint(entries, entry);
-        // Inheriting the newest entry would duplicate the conversation; a user message cuts before
-        // itself instead, so picking it is still the edit the picker is for.
-        if (point.at === newest) {
-          swap(back);
-          notice = "already at the newest entry";
-          render();
-          return;
-        }
-        void fork(source, point.at, point.draft);
-      },
-      () => swap(back),
-    );
-    mode = { kind: "overlay", back, picker };
-    notice = undefined;
-    render();
-  };
-
   const showLogin = async (back: View): Promise<void> =>
     overlay(back, async () => {
       const response = await call(() => client.api.providers.$get());
@@ -735,30 +689,6 @@ export async function open(
     }
   };
 
-  /** Fork the open transcript toward `at` — an entry it inherits, or, without one, the empty
-   * history before its first entry — landing `draft` in the fork's composer: a user entry cuts
-   * before itself, so its text comes back editable, ready to resend. */
-  const fork = async (
-    source: number,
-    at: EntryRecord["id"] | undefined,
-    draft: string | undefined,
-  ): Promise<void> => {
-    try {
-      const response = await call(() =>
-        client.api.conversations[":id"].fork.$post({
-          param: { id: String(source) },
-          json: at === undefined ? {} : { at: Number(at) },
-        }),
-      );
-      const { conversation } = await response.json();
-      // Seeded before the swap: it lends the entering view its draft, which is the composer's text.
-      if (draft !== undefined) drafts.set(nameOf({ kind: "transcript", id: conversation }), draft);
-      swap({ kind: "transcript", id: conversation });
-    } catch (error) {
-      fail(error);
-    }
-  };
-
   const dequeue = async (id: number): Promise<void> => {
     if (transferringDraft) return;
     transferringDraft = true;
@@ -829,7 +759,6 @@ export async function open(
       description: "acknowledge the open conversation",
       submit: () => void acknowledge(),
     },
-    viewCommand("tree", "fork from a transcript entry", () => showTree(place())),
     viewCommand("model", "choose a model or startup default", () => void showModels(place())),
     viewCommand(
       "scoped-models",

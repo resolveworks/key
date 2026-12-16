@@ -40,8 +40,6 @@ const ConversationInput = compile(
 
 const MessageInput = compile(obj({ prompt: Prompt }));
 
-const ForkInput = compile(obj({ at: opt(num()) }));
-
 const CompleteInput = compile(obj({ cwd: str({ minLength: 1 }), text: str(), force: opt(bool()) }));
 
 const RoleInput = oneOf(ROLES);
@@ -104,7 +102,6 @@ const index = `key host
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
   POST /api/conversations/:id/ack       acknowledge results through this point
   POST /api/conversations/:id/abort     interrupt current work without acknowledging results
-  POST /api/conversations/:id/fork      {at?}: fork a conversation after that entry, or empty without one
   GET  /api/models                     the available catalog (with thinkingLevels) and effective selections
   POST /api/models/scope               {target, add, remove, order}: edit one target's shortlist
                                         add appends available models; remove forgets named choices
@@ -252,18 +249,6 @@ export function api(host: Host) {
         await host.interrupt(Number(c.req.param("id")));
         return c.body(null, 202);
       })
-      .post(
-        "/api/conversations/:id/fork",
-        validator("json", (body) => accept(ForkInput.validate(body))),
-        async (c) => {
-          const { at } = c.req.valid("json");
-          const conversation = await host.fork(
-            Number(c.req.param("id")),
-            at as EntryId | undefined,
-          );
-          return c.json({ conversation }, 202);
-        },
-      )
       .get("/api/conversations/:id/models", async (c) =>
         c.json(await host.conversationModels(Number(c.req.param("id")))),
       )
