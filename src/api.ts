@@ -100,7 +100,7 @@ const index = `key host
   POST /api/complete                   {cwd, text, force}: the host's completion of one prompt line
   POST /api/conversations/:id/messages  {prompt}: reply and acknowledge the previous result, or steer a running conversation
   POST /api/conversations/:id/dequeue   {messages}: take back queued messages without interrupting
-  POST /api/conversations/:id/ack       acknowledge results through this point
+  POST /api/conversations/:id/ack       acknowledge results including the pending answer
   POST /api/conversations/:id/abort     interrupt current work without acknowledging results
   GET  /api/models                     the available catalog (with thinkingLevels) and effective selections
   POST /api/models/scope               {target, add, remove, order}: edit one target's shortlist

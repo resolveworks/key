@@ -1265,9 +1265,9 @@ describe("host", () => {
     ]);
   });
 
-  test("acknowledging during a run does not clear the result that lands later", async () => {
+  test("acknowledging during a run covers its pending answer but not a later message", async () => {
     const answer = held("hello");
-    faux.setResponses([answer.step]);
+    faux.setResponses([answer.step, turn("hello again")]);
     const id = await runId("say hello");
     await answer.asked;
     const list = await openList();
@@ -1276,13 +1276,14 @@ describe("host", () => {
       frame.some((item) => item.id === id && item.streaming && !item.attention),
     );
     answer.release();
-    await list.until((frame: readonly Summary[]) =>
-      frame.some((item) => item.id === id && !item.streaming && item.attention),
+    const finished = await list.until((frame: readonly Summary[]) =>
+      frame.some((item) => item.id === id && !item.streaming),
     );
     await list.close();
-    expect(
-      (await host.entries(id, { order: "descending" }, 2)).items.map(({ kind }) => kind),
-    ).toEqual(["pi.assistant", "key.ack"]);
+    expect(finished).toMatchObject([{ id, attention: false }]);
+
+    expect((await reply(id, "again")).status).toBe(202);
+    await settled(host, id);
   });
 
   test("interleaved roots keep one block each by their root, not their newest child", async () => {

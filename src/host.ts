@@ -94,7 +94,7 @@ import { DEFAULT_THINKING_LEVEL, type ThinkingDefaults, ThinkingDefaultsDoc } fr
 const context = BACKGROUND_CONTEXT;
 const SCAN_PAGE_SIZE = 256;
 
-// A pending input at the marker can settle after it, even when the outcome appends no entry.
+// True excludes the newest input: Durable places a reply before its automatic acknowledgment.
 const AckEntry = defineEntry<boolean>("key.ack");
 
 // Durable admits input to an existing conversation, not one created in that same commit.
@@ -547,7 +547,7 @@ export class Host {
         (await tx.conversation(id))?.owner === undefined &&
         (await hasAttention(tx, this.#options.storage, id));
       await conversation.admit(tx, { type: "input", content: prompt, whenBusy: "steer" });
-      if (acknowledge) await appendAck(tx, id);
+      if (acknowledge) await tx.appendEntry(AckEntry, id, { data: true });
     }, context);
   }
 
@@ -575,7 +575,7 @@ export class Host {
     const id = conversationId as ConversationId;
     await this.#harness.commit(async (tx) => {
       if (!(await tx.conversation(id))) throw new Error(`no conversation #${id}`);
-      await appendAck(tx, id);
+      await tx.appendEntry(AckEntry, id, { data: false });
     }, context);
     await this.#published;
   }
@@ -752,11 +752,6 @@ async function opening(tx: Tx, id: ConversationId): Promise<string> {
   return "";
 }
 
-async function appendAck(tx: Tx, id: ConversationId) {
-  const { run } = await tx.doc(LiveDoc, id);
-  await tx.appendEntry(AckEntry, id, { data: (run?.inputs.length ?? 0) > 0 });
-}
-
 const needsAck = (input: SubmissionRecord): boolean =>
   input.status === "done" || (input.status === "unanswered" && input.reason !== "aborted");
 
@@ -777,7 +772,6 @@ async function hasAttention(tx: Tx, storage: Storage, id: ConversationId) {
     if (ack === undefined || input.entry > ack.id) {
       if (needsAck(input)) return true;
     } else if (ack.data && (atAck?.entry === undefined || input.entry > atAck.entry)) {
-      // The newest placed input at the marker was still pending when it was written.
       atAck = input;
     }
   }
